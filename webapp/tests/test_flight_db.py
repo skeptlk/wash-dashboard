@@ -19,6 +19,8 @@ async def _settle(state, updates):
 
     events = [item async for item in updates]
     for event in events:
+        if event.handler == ConstructorState.load_maintenance:
+            await ConstructorState.load_maintenance.fn(state, state.chart_generation)
         if event.handler == ConstructorState.prepare_chart:
             children = [item async for item in ConstructorState.prepare_chart.fn(
                 state, state.chart_generation
@@ -1132,6 +1134,99 @@ def test_constructor_prediction_toggle_and_cache(database, monkeypatch):
         predictions = [t for t in state._chart_figure.data if t.name == "EGT Indication"]
         assert len(predictions) == 1
         assert predictions[0].yaxis == "y3" and predictions[0].showlegend
+
+    asyncio.run(run())
+
+
+def test_maintenance_query_clips_in_utc_and_retains_same_time_actions(database):
+    with duckdb.connect(str(database)) as db:
+        db.execute("""INSERT INTO maintenance VALUES
+            ('101', '2025-01-02 03:00:00+03', '330', 1, 'wash <test>'),
+            ('101', '2025-01-02 00:00:00+00', '340', 2, 'other'),
+            ('101', '2025-01-01 23:59:59+00', '330', 3, 'previous day'),
+            ('101', '2025-01-03 00:00:00+00', '330', 4, 'next day'),
+            ('102', '2025-01-02 00:00:00+00', '330', 5, 'other engine'),
+            ('101', '2024-01-01 00:00:00+00', '330', 6, 'too early'),
+            ('101', '2026-01-01 00:00:00+00', '330', 7, 'after reports'),
+            ('101', NULL, '330', 8, 'no date')""")
+    marks = flight_db.read_maintenance("B737", "101", "2025-01-02", "2025-01-02", database)
+    assert marks["x"] == [1735776000000]
+    assert marks["customdata"] == [[
+        "<b>ATA 330</b><br>wash &lt;test&gt;<br><br><b>ATA 340</b><br>other",
+        "Engine ID: 101\nDatetime: 2025-01-02T00:00:00+00:00\nReason: wash <test>\n\nother",
+    ]]
+    filtered = flight_db.read_maintenance(
+        "B737", "101", "2025-01-02", "2025-01-02", database, ata_codes=["340"]
+    )
+    assert filtered["x"] == marks["x"]
+    assert filtered["customdata"][0][0] == "<b>ATA 340</b><br>other"
+    assert filtered["customdata"][0][1].endswith("Reason: other")
+    assert flight_db.read_maintenance(
+        "B737", "101", "", "", database, ata_codes=["33", "330' OR true --"]
+    )["x"] == []
+    assert len(flight_db.read_maintenance("B737", "101", "", "", database)["x"]) == 3
+    assert flight_db.read_maintenance("B737", "missing", "", "", database)["x"] == []
+
+
+def test_maintenance_toggle_does_not_resend_or_reload_measurements(database, monkeypatch):
+    from webapp.state.constructor import ConstructorState
+
+    monkeypatch.setenv("FLIGHT_DATABASE_PATH", str(database))
+    reads, marks_reads = [], []
+    original = flight_db.read_trends
+
+    def read(*args, **kwargs):
+        reads.append(args)
+        return original(*args, **kwargs)
+
+    def marks(*args, **kwargs):
+        marks_reads.append((*args, kwargs.get("ata_codes")))
+        return {"x": [1735776000000], "customdata": [["ATA 330<br>wash", "details"]]}
+
+    monkeypatch.setattr(flight_db, "read_trends", read)
+    monkeypatch.setattr(flight_db, "read_maintenance", marks)
+
+    async def run():
+        state = ConstructorState(_reflex_internal_init=True)
+        await _settle(state, state.on_load())
+        assert not marks_reads
+        before = state.chart_figure.to_json()
+        generation = state.chart_data_generation
+        n = len(reads)
+        await _settle(state, state.set_maintenance(True))
+        assert state.maintenance_enabled and len(marks_reads) == 1
+        assert len(reads) == n
+        assert state.chart_data_generation == generation
+        assert state.chart_figure.to_json() == before
+        await _settle(state, state.set_maintenance(False))
+        await _settle(state, state.set_maintenance(True))
+        assert len(marks_reads) == 1 and len(reads) == n
+        await _settle(state, state.set_smoothing_window("10"))
+        assert len(marks_reads) == 1
+        await _settle(state, state.select_engine("B737:102"))
+        assert len(marks_reads) == 2 and marks_reads[-1][1] == "102"
+        await _settle(state, state.set_start_date("2025-01-02"))
+        assert len(marks_reads) == 3
+        state._clean()
+        await _settle(state, state.on_load())
+        assert len(marks_reads) == 3
+        assert "maintenance_data" in state.dirty_vars
+        await _settle(state, state.set_maintenance(False))
+        await _settle(state, state.select_engine("B737:101"))
+        await _settle(state, state.select_engine("B737:102"))
+        await _settle(state, state.set_maintenance(True))
+        assert len(marks_reads) == 4
+        assert state.maintenance_data["x"]
+        before = state.chart_figure.to_json()
+        n = len(reads)
+        await _settle(state, state.set_maintenance_filter(" 330, 340,330, , "))
+        assert len(marks_reads) == 5
+        assert marks_reads[-1][-1] == ["330", "340"]
+        assert len(reads) == n and state.chart_figure.to_json() == before
+        await _settle(state, state.set_maintenance_filter("340,330"))
+        assert len(marks_reads) == 5
+        await _settle(state, state.set_maintenance_filter(""))
+        assert len(marks_reads) == 6 and marks_reads[-1][-1] == []
 
     asyncio.run(run())
 

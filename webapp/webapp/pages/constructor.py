@@ -9,6 +9,101 @@ from ..components.constructor_picker import ConstructorPicker
 from ..state.constructor import ConstructorState as State
 
 
+def _trend_settings():
+    return rx.dialog.root(
+        rx.dialog.trigger(
+            rx.button(
+                rx.icon("sliders-horizontal", size=14),
+                "Trend settings",
+                variant="outline",
+                color_scheme="gray",
+                size="2",
+                width="100%",
+                cursor="pointer",
+            ),
+        ),
+        rx.dialog.content(
+            rx.dialog.title("Trend settings", size="4", margin_bottom="20px"),
+            rx.vstack(
+                rx.hstack(
+                    rx.text("Smooth window", size="1"),
+                    rx.spacer(),
+                    rx.input(
+                        aria_label="Smooth window",
+                        type="number",
+                        min=1,
+                        max=1000,
+                        value=State.smoothing_window,
+                        on_change=State.set_smoothing_window.debounce(400),
+                        size="1",
+                        width="70px",
+                    ),
+                    width="100%",
+                    align="center",
+                ),
+                rx.hstack(
+                    rx.text("Data points opacity (%)", size="1"),
+                    rx.spacer(),
+                    rx.input(
+                        aria_label="Data points opacity (%)",
+                        type="number",
+                        min=0,
+                        max=100,
+                        step=5,
+                        value=State.points_opacity,
+                        on_change=State.set_points_opacity.debounce(150),
+                        size="1",
+                        width="70px",
+                    ),
+                    width="100%",
+                    align="center",
+                ),
+                rx.hstack(
+                    rx.text("Maintenance", size="1"),
+                    rx.spacer(),
+                    rx.switch(
+                        checked=State.maintenance_enabled,
+                        on_change=State.set_maintenance,
+                        aria_label="Maintenance",
+                        size="1",
+                    ),
+                    width="100%",
+                    align="center",
+                ),
+                rx.cond(
+                    State.maintenance_enabled,
+                    rx.vstack(
+                        rx.text("Filter maintenance", size="2", weight="medium"),
+                        rx.input(
+                            value=State.maintenance_filter,
+                            on_change=State.set_maintenance_filter.debounce(400),
+                            placeholder="330, 331",
+                            aria_label="Filter maintenance",
+                            width="100%",
+                        ),
+                        rx.text(
+                            "ATA codes, separated by commas. Leave empty to show all.",
+                            size="1",
+                            color="var(--gray-11)",
+                        ),
+                        spacing="2",
+                        width="100%",
+                    ),
+                ),
+                spacing="4",
+                width="100%",
+            ),
+            rx.flex(
+                rx.dialog.close(rx.button("Done", variant="soft", color_scheme="gray")),
+                justify="end",
+                margin_top="24px",
+            ),
+            max_width="400px",
+            aria_describedby=rx.Var("undefined"),
+        ),
+    )
+
+
 def _controls():
     return rx.vstack(
         rx.vstack(
@@ -36,23 +131,9 @@ def _controls():
             width="100%",
             spacing="1",
         ),
-        rx.hstack(
-            rx.text("Smooth window", size="1"),
-            rx.spacer(),
-            rx.input(
-                type="number",
-                min=1,
-                max=1000,
-                value=State.smoothing_window,
-                on_change=State.set_smoothing_window.debounce(400),
-                size="1",
-                width="70px",
-            ),
-            width="100%",
-            align="center",
-        ),
+        _trend_settings(),
         rx.vstack(
-            rx.text("Predictions", size="2", weight="medium"),
+            rx.text("Markers", size="2", weight="medium"),
             rx.hstack(
                 rx.text("EGT Indication", size="1"),
                 rx.spacer(),
@@ -237,6 +318,9 @@ def constructor_page():
                             generation=State.chart_generation,
                             offset=State.chart_offset,
                             data_generation=State.chart_data_generation,
+                            maintenance_data=State.maintenance_data,
+                            maintenance_enabled=State.maintenance_enabled,
+                            points_opacity=State.points_opacity,
                             on_initialized=State.load_next_parameter(
                                 State.chart_generation,
                                 State.loaded_params,

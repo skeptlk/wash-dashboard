@@ -91,6 +91,10 @@ class Source:
 
     def __init__(self):
         self.calls = []
+        self.marks = []
+
+    def maintenance(self):
+        return self.marks
 
     def watermarks(self):
         return [("B737", "00123", "TAKEOFF", self.target)]
@@ -221,6 +225,20 @@ def test_dry_run_does_not_create_tables_or_change_reports(sink):
     assert sink.execute("SELECT count(*) FROM reports").fetchone()[0] == 0
 
 
+def test_maintenance_refresh_without_new_flights_and_dry_run(sink):
+    from datetime import timezone
+
+    source = Source()
+    dt = DT(2025, 1, 1, tzinfo=timezone.utc)
+    source.marks = [("new", dt, "330", 1, "wash"), ("new", dt, "340", 2, "other")]
+    syncer.sync(source, sink)
+    source.marks = [("new", dt, "330", 1, "corrected")]
+    syncer.sync(source, sink, dry_run=True)
+    assert sink.execute("SELECT count(*) FROM maintenance").fetchone() == (2,)
+    assert syncer.sync(source, sink) == 0
+    assert sink.execute("SELECT id, reason FROM maintenance").fetchall() == [(1, "corrected")]
+
+
 def test_new_watermark_overlap_and_same_time_engine_keys(sink):
     source = Source()
     syncer.sync(source, sink)
@@ -272,7 +290,7 @@ def registry_source(monkeypatch):
     with duckdb.connect() as db:
         db.execute("CREATE SCHEMA s7_mdb; CREATE SCHEMA ecmapp")
         schema = Path(__file__).resolve().parents[2] / "external_schema/schema.sql"
-        db.execute(schema.read_text().replace("USING btree", ""))
+        db.execute(schema.read_text().replace("USING btree", "").replace("serial4", "INTEGER"))
 
         @contextmanager
         def cursor(connection):
@@ -280,6 +298,19 @@ def registry_source(monkeypatch):
 
         monkeypatch.setattr(syncer, "postgres_read_cursor", cursor)
         yield db, syncer.PostgresSource(db)
+
+
+def test_maintenance_source_active_rows_utc_and_selected_fields(registry_source):
+    db, source = registry_source
+    db.execute("""INSERT INTO ecmapp.maintenance
+        (engine_id, maint_datetime, ata_code, id, reason, deleted) VALUES
+        ('new', '2025-01-01 03:00:00+03', '330', 1, 'wash', false),
+        ('new', '2025-01-01 03:00:00+03', '340', 2, 'deleted', true),
+        ('new', NULL, NULL, 3, NULL, NULL)""")
+    rows = source.maintenance()
+    assert [r[3] for r in rows] == [1, 3]
+    assert rows[0][1].isoformat() == "2025-01-01T00:00:00+00:00"
+    assert rows[1] == ("new", None, None, 3, None)
 
 
 def test_registry_watermarks_skip_missing_and_deduplicate(registry_source, caplog):
@@ -338,7 +369,7 @@ def test_source_sql_pivot_matches_exports_and_engine_boundaries():
     with duckdb.connect() as db:
         db.execute("CREATE SCHEMA s7_mdb; CREATE SCHEMA ecmapp")
         schema = Path(__file__).resolve().parents[2] / "external_schema/schema.sql"
-        db.execute(schema.read_text().replace("USING btree", ""))
+        db.execute(schema.read_text().replace("USING btree", "").replace("serial4", "INTEGER"))
         db.execute("""INSERT INTO s7_mdb.engine_input VALUES
             ('00123',1,'TAKEOFF','2025-01-02','ZPCN12',42,NULL,NULL),
             ('00123',2,'TAKEOFF','2025-01-03','ZPCN12',NULL,55,NULL),
@@ -473,14 +504,22 @@ def test_actual_quack_schema_merge_replay_and_transaction(remote_sink):
 
     sink = remote_sink
     source = Source()
+    from datetime import timezone
+    source.marks = [("new", DT(2025, 1, 1, tzinfo=timezone.utc), "330", 1, "wash ' quoted")]
     assert syncer.sync(source, sink, dry_run=True, max_windows=1) == 2
     assert sink.execute("SELECT count(*) FROM reports").fetchone()[0] == 0
     syncer.sync(source, sink, max_windows=1)
+    assert sink.execute(
+        "SELECT id, maint_datetime AT TIME ZONE 'UTC', reason FROM maintenance"
+    ).fetchall() == [(1, DT(2025, 1, 1), "wash ' quoted")]
     first = sink.checkpoint("B737", "00123", "TAKEOFF")
     assert first == (DT(2025, 1, 8), source.target, False)
     syncer.sync(source, sink)
     assert sink.execute("SELECT count(*) FROM reports").fetchone()[0] == 5
     assert syncer.sync(source, sink) == 0
+    source.marks = []
+    assert syncer.sync(source, sink) == 0
+    assert sink.execute("SELECT count(*) FROM maintenance").fetchone() == (0,)
     syncer.sync(source, sink, since=DT(2025, 1, 1))
     assert sink.execute("SELECT count(*) FROM reports").fetchone()[0] == 5
     series, _ = read_trends("B737", "new", ["EGTHDM@TAKEOFF"], "", "")

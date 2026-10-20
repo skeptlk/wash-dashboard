@@ -1,4 +1,7 @@
-"""Run directly with Python; no PowerShell execution or PYTHONPATH setup needed."""
+"""Sync reports, onwing history and active maintenance directly with Python.
+
+No PowerShell execution or PYTHONPATH setup is needed.
+"""
 
 from pathlib import Path
 import sys

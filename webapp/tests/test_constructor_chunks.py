@@ -9,9 +9,15 @@ from webapp.components.constructor_plotly import _CONSTRUCTOR_FIGURE_JS
 
 
 def test_constructor_page_builds_with_state_bindings():
+    from reflex.vars.base import Var
+    from webapp.components.constructor_plotly import ConstructorPlotly
     from webapp.pages.constructor import constructor_page
 
     assert constructor_page().render()
+    # Reflex's stock signature strips customdata before calling the handler.
+    signature = ConstructorPlotly.get_event_triggers()["on_click"]
+    event = Var("_event")
+    assert str(signature(event)[0]) == "_event"
 
 
 def test_chunk_assembly():
@@ -64,6 +70,67 @@ assert.equal(restored.data[0].y, readings);
 const fresh = constructorFigure(cachedRef, {data: [{meta: 'A:0', x: [9], y: [99]}]}, 5, 0, 2);
 assert.deepEqual(fresh.data[0].y, [99]);
 assert.equal(cachedRef.current.cache.has('B:0'), false);
+// Maintenance is a separate overlay: shared arrays, bounded traces, no raw copy.
+const overlayRef = {current: null};
+const raw = {name: 'Raw', x: [1,2], y: [10,20], xaxis: 'x', yaxis: 'y'};
+const raw2 = {...raw, xaxis: 'x2', yaxis: 'y3'};
+const base = {data: [raw, raw2], layout: {
+    xaxis: {autorangeoptions: {clipmin: 1000}, range: [1000, 3000]},
+}};
+const marks = {x: Array.from({length: 1000}, (_, i) => i),
+    customdata: Array(1000).fill(['ATA 330<br>reason', 'Engine ID: 101\\nDatetime: 1970-01-01T00:00:00Z\\nReason: reason'])};
+const overlay = constructorMaintenanceFigure(overlayRef, base, marks, true);
+assert.equal(overlay.data.length, 6);
+assert.equal(overlay.data[0], raw);
+assert.equal(overlay.data[1], raw2);
+assert.equal(overlay.data[3].x, overlay.data[5].x);
+assert.equal(overlay.data[3].customdata, marks.customdata);
+assert.equal(overlay.data[3].yaxis, 'y2');
+assert.equal(overlay.data[5].yaxis, 'y4');
+assert.equal(overlay.data[5].showlegend, false);
+assert.equal(base.data.length, 2);
+assert.equal(base.layout.xaxis.autorangeoptions.clipmin, 1000);
+assert.equal(overlay.layout.xaxis.autorangeoptions.clipmin, '1969-12-31T23:59:00.000');
+assert.equal(overlay.data[3].x[0], '1970-01-01T00:00:00.000');
+assert.deepEqual(overlay.layout.xaxis.range, [1000, 3000]);
+assert.equal(constructorMaintenanceFigure(overlayRef, base, marks, true), overlay);
+assert.equal(constructorMaintenanceFigure(overlayRef, base, marks, false), base);
+const back = constructorMaintenanceFigure(overlayRef, base, marks, true);
+assert.equal(back.data[3].x, overlay.data[3].x);
+const empty = constructorMaintenanceFigure(overlayRef, base, {x: []}, true);
+assert.equal(empty, base);
+// Opacity changes retain measurements, zoom and non-raw marker styling.
+const opacityRef = {current: null};
+const faded = constructorPointOpacity(opacityRef, overlay, 20);
+assert.equal(faded.data[0].marker.opacity, 0.2);
+assert.equal(faded.data[0].x, raw.x);
+assert.equal(faded.data[0].y, raw.y);
+assert.equal(faded.layout, overlay.layout);
+assert.equal(faded.data[3], overlay.data[3]);
+assert.equal(raw.marker, undefined);
+assert.equal(constructorPointOpacity(opacityRef, overlay, 20), faded);
+assert.equal(constructorPointOpacity(opacityRef, overlay, 0).data[0].marker.opacity, 0);
+assert.equal(constructorPointOpacity(opacityRef, overlay, 100).data[0].marker.opacity, 1);
+// Clipboard receives plain source text, only for maintenance marker clicks.
+let copied, message;
+Object.defineProperty(globalThis, 'navigator', {value: {
+    clipboard: {writeText: async text => { copied = text; }},
+}, configurable: true});
+globalThis.toast = {success: text => { message = text; }, error: text => { message = text; }};
+(async () => {
+    await copyConstructorMaintenance({points: [{data: raw, customdata: ['bad', 'wrong']}]});
+    assert.equal(copied, undefined);
+    await copyConstructorMaintenance({points: [{
+        data: overlay.data[3], customdata: marks.customdata[0],
+    }]});
+    assert.equal(copied, marks.customdata[0][1]);
+    assert.equal(message, 'Maintenance details copied');
+    navigator.clipboard.writeText = async () => { throw new Error('denied'); };
+    await copyConstructorMaintenance({points: [{
+        data: overlay.data[3], customdata: marks.customdata[0],
+    }]});
+    assert.match(message, /Could not copy/);
+})().catch(error => { console.error(error); process.exitCode = 1; });
 """,
         ],
         check=True,

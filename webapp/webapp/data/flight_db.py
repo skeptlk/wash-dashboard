@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import os
+from html import escape
 from contextlib import contextmanager
 from pathlib import Path
+from textwrap import wrap
 
 import duckdb
 import pandas as pd
@@ -261,3 +263,67 @@ def read_egt_predictions(aircraft_type, engine_id, start, end, *, catalog, path=
         (dt, value) for dt, value in predictions
         if (lo is None or dt >= lo) and (hi is None or dt < hi)
     ]
+
+
+def read_maintenance(aircraft_type, engine_id, start, end, path=None, *, ata_codes=()):
+    """One compact mark set per engine/range, shared by all Constructor rows.
+
+    Match the EGT page's 60-day leading grace and clip to the last report.
+    All filtering happens on the server. Compare explicitly in UTC regardless
+    of the Quack server's session timezone.
+    """
+    bounds = []
+    if ata_codes:
+        bounds.append("m.ata_code IN (" + ", ".join(sql_literal(code) for code in ata_codes) + ")")
+    if start:
+        lo = pd.Timestamp(start).date().isoformat()
+        bounds.append(f"m.maint_datetime >= TIMESTAMPTZ {sql_literal(lo + ' 00:00:00+00')}")
+    if end:
+        hi = (pd.Timestamp(end) + pd.Timedelta(days=1)).date().isoformat()
+        bounds.append(f"m.maint_datetime < TIMESTAMPTZ {sql_literal(hi + ' 00:00:00+00')}")
+    filters = "".join(f" AND {bound}" for bound in bounds)
+    with connect(path) as db:
+        rows = db.execute(f"""
+            WITH bounds AS (
+                SELECT min(flight_datetime)::TIMESTAMP AS lo,
+                       max(flight_datetime)::TIMESTAMP AS hi
+                FROM reports
+                WHERE aircraft_type={sql_literal(aircraft_type)}
+                  AND engine_id={sql_literal(engine_id)}
+            )
+            SELECT epoch_ms(m.maint_datetime), m.ata_code, m.reason
+            FROM maintenance m CROSS JOIN bounds b
+            WHERE m.engine_id={sql_literal(engine_id)}
+              AND m.maint_datetime >= ((b.lo - INTERVAL 60 DAY) AT TIME ZONE 'UTC')
+              AND m.maint_datetime <= (b.hi AT TIME ZONE 'UTC')
+              {filters}
+            ORDER BY m.maint_datetime, m.id
+        """).fetchall()
+    # Coincident actions share one visible marker with all reasons available;
+    # otherwise Plotly would hide all but the top marker's hover text.
+    grouped = {}
+    for dt, ata, reason in rows:
+        grouped.setdefault(dt, []).append((ata, reason or ""))
+    customdata = []
+    for dt, actions in grouped.items():
+        timestamp = pd.Timestamp(dt, unit="ms", tz="UTC").isoformat()
+        labels = []
+        for ata, reason in actions:
+            lines = [
+                escape(line)
+                for paragraph in reason.splitlines()
+                for line in (wrap(paragraph, width=58) or [""])
+            ]
+            labels.append("<br>".join([
+                f"<b>ATA {escape(ata)}</b>" if ata else "<b>Maintenance</b>",
+                *lines,
+            ]))
+        customdata.append([
+            "<br><br>".join(labels),
+            f"Engine ID: {engine_id}\nDatetime: {timestamp}\nReason: "
+            + "\n\n".join(reason for _, reason in actions),
+        ])
+    return {
+        "x": list(grouped),
+        "customdata": customdata,
+    }

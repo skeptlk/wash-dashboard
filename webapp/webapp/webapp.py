@@ -21,6 +21,7 @@ from .state.schedule import ScheduleState
 from .state.constructor import ConstructorState
 
 app = rx.App(
+    stylesheets=["/controls.css"],
     extra_app_wraps={(19, "SystemTheme"): lambda _: SystemTheme.create()},
     head_components=[
         rx.el.link(rel="icon", href="/plane.svg", type="image/svg+xml"),

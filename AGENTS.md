@@ -118,6 +118,14 @@ helper; `quack_server.py` owns the listener lifecycle. Stop Quack before replaci
 or directly opening its database file. The migration preserves every source report, including null
 engine IDs, in one wide `reports` table. Other pages still use the Parquet loader.
 
+`maintenance.py` defines the five-column active maintenance snapshot
+(`engine_id`, `maint_datetime`, `ata_code`, `id`, `reason`); `id` is its source key
+and time is `TIMESTAMPTZ`. `import_maintenance.py` seeds it from CSV through Quack.
+The existing `sync_flights.py` invocation reconciles active maintenance independently
+of flight watermarks, excluding source `deleted=true` and removing absent IDs.
+Constructor shares a compact maintenance overlay across parameter rows without
+retransmitting measurement arrays when its switch changes.
+
 ### Adding an aircraft type
 
 Add an entry to `AIRCRAFT_DATA_REGISTRY` in

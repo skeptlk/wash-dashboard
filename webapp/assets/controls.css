@@ -1,0 +1,6 @@
+/* Match the native Constructor search fields across pages and dialogs.
+   Target the rendered controls, including Reflex's debounced input wrappers. */
+.radix-themes .rt-TextFieldRoot,
+.radix-themes .rt-SelectTrigger {
+  height: 28px;
+}

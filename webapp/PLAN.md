@@ -1,5 +1,35 @@
 # Reflex ECM Web App — Implementation Plan
 
+## Maintenance storage and Constructor marks (2026-10-20)
+
+Implemented:
+
+- `maintenance` stores exactly `engine_id VARCHAR`, `maint_datetime TIMESTAMPTZ`,
+  `ata_code VARCHAR`, `id INTEGER PRIMARY KEY`, and `reason VARCHAR` from
+  `ecmapp.maintenance`. Source records with `deleted=true` are excluded; NULL
+  deletion flags are active. Different actions retain their source IDs.
+- The CSV importer uses Quack and a server-side transaction. Initial server import
+  from `maintenance_202610201843.csv` completed on 2026-10-20: 5,090 active records,
+  50 deleted records skipped. All five fields were checked against the source;
+  server count and distinct ID count both equal 5,090.
+- The existing deployment sync refreshes the complete active maintenance snapshot
+  independently of flight watermarks. It updates changed records and removes IDs
+  absent from the snapshot atomically; dry runs do not write. A full snapshot is
+  intentional because the source's mutation timestamp is nullable.
+- Report times remain UTC-naive `TIMESTAMP_NS`; maintenance instants are explicitly
+  converted to UTC for chart comparisons. `03:00+0300` corresponds to `00:00 UTC`.
+- Constructor's Maintenance switch displays marks on all parameter rows and shows
+  ATA/reason on hover. It queries only the selected engine/range, with the EGT
+  page's 60-day leading grace and last-report cutoff. Coincident actions share
+  one visible marker whose tooltip includes every reason.
+- One compact payload is shared across rows. The browser builds two overlay
+  traces per row; switching marks does not reload or retransmit measurements.
+
+Code deployment and routine PostgreSQL execution are separate from the completed
+server CSV import. See `deploy/POSTGRES_SYNC.md` for permissions and operation.
+
+The remaining sections describe the original dashboard migration plan.
+
 ## Context
 
 The Dash prototype at `dashboard/app.py` (747 lines, 2 tabs) works but is a single-file prototype. We want a polished, multi-page UI with proper routing and a path to support multiple aircraft types (Boeing 737 now; A320-200, Embraer 170 later). Solution: a new Reflex app at `webapp/`, keeping the existing `dashboard/` intact as a reference until parity is reached. All wash calculations go through the `enginewash` library; the Reflex app is a thin UI layer. A new Long-Term Degradation page is added.

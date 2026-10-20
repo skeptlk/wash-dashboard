@@ -77,3 +77,19 @@ CREATE TABLE s7_mdb.onwing_engine (
 	reason_for_removal varchar(60) NULL
 );
 CREATE INDEX test_idx2 ON s7_mdb.onwing_engine USING btree (aircraft_id);
+
+CREATE TABLE ecmapp.maintenance (
+	engine_id text NULL,
+	maint_datetime timestamptz NULL,
+	ata_code text NULL,
+	ata_classification text NULL,
+	"family" text NULL,
+	reason text NULL,
+	author text NULL,
+	creation_datetime timestamptz NULL,
+	id serial4 NOT NULL,
+	deleted bool DEFAULT false NULL,
+	mutator varchar(64) NULL,
+	mutation_time timestamptz NULL,
+	CONSTRAINT maintenance_id_key UNIQUE (id)
+);

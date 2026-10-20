@@ -170,7 +170,7 @@ def add_series(fig, entry, frame, events, row, window):
             name="Raw",
             legendgroup="raw",
             showlegend=row == 1,
-            marker={"size": 4, "color": "#3b82f6", "opacity": 0.4},
+            marker={"size": 4, "color": "#3b82f6", "opacity": 0.2},
             hovertemplate=hover,
         ),
         row=row,

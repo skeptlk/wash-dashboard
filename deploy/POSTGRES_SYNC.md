@@ -9,8 +9,8 @@ file. Python 3.12+ x64 is required. No Reflex, DVC or pandas installation is nee
 
 The supplied `external_schema/schema.sql` describes the three measurement tables,
 `ecmapp.no_data_report`, `s7_mdb.onwing_engine`, and the aircraft registry
-`s7_mdb.aircraft(aircraft_id, aircraft_family, aircraft_type)`.
-The read-only account needs SELECT on all six tables.
+`s7_mdb.aircraft(aircraft_id, aircraft_family, aircraft_type)`, and
+`ecmapp.maintenance`. The read-only account needs SELECT on all seven tables.
 
 Connections may use PostgreSQL directly or a pooler in session/transaction mode.
 The client sends no custom startup `options`: some poolers reject
@@ -98,6 +98,37 @@ A per-machine OS lock prevents overlapping Python runs and releases on process
 exit/crash. Configure Task Scheduler to ignore new instances while one is running.
 Use only one designated ingestion machine; this is not a distributed writer lock.
 Other Parquet-backed dashboard pages continue to use their existing data sources.
+
+## Maintenance synchronization
+
+Each normal invocation also reconciles the complete active maintenance snapshot,
+before flight windows, even when flight watermarks are unchanged or `--max-windows`
+limits catch-up. Only `engine_id`, `maint_datetime`, `ata_code`, `id`, and `reason`
+are stored. Rows with `deleted=true` are excluded; NULL deletion flags are treated
+as active. IDs absent from the active snapshot are removed from DuckDB. The source
+`id` is the primary key, so distinct actions at the same time remain distinct.
+
+Maintenance is independent of `--aircraft`, `--since` and flight-window options.
+The source currently contains about 5,000 records; a full snapshot avoids losing
+corrections and deletions when nullable `mutation_time` is not maintained.
+Changed rows are merged in batches of 250 and deletions are committed in the same
+server transaction. Unchanged rows are not updated. `--dry-run` reads and validates
+maintenance without creating tables or writing data.
+
+`maint_datetime` is `TIMESTAMPTZ`, preserving the source instant. Explicit UTC
+conversion keeps comparisons with UTC-naive reports independent of machine or
+session timezone. For example, `03:00+0300` is `00:00 UTC`.
+
+To seed the table from a CSV with the same connection environment:
+
+```bash
+PYTHONPATH=webapp python -m webapp.data.import_maintenance /path/to/maintenance.csv
+```
+
+The CSV importer validates the full file before writing and skips deleted rows.
+It upserts supplied active IDs and verifies their stored values; it does not remove
+newer IDs absent from the dated CSV. Subsequent PostgreSQL runs reconcile the full
+active snapshot. No new scheduling task is required.
 
 ## Python-only launcher (no PowerShell script execution)
 

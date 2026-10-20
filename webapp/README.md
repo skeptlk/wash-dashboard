@@ -135,6 +135,12 @@ The database contains:
   aircraft IDs are zero-padded strings matching the aircraft registry.
 - `onwing`: installation/removal history, with each distinct source CSV loaded
   once. Used for Constructor replacement markers.
+- `maintenance`: active maintenance marks with exactly `engine_id`,
+  `maint_datetime` (`TIMESTAMPTZ`), `ata_code`, `id` (primary key), and `reason`.
+  The initial database migration creates an empty table. Seed it with
+  `python -m webapp.data.import_maintenance /path/to/maintenance.csv` using
+  `PYTHONPATH=webapp` from the repository root and the Quack connection environment.
+  The existing PostgreSQL sync then reconciles corrections and deletions.
 - `report_parameters`: numeric measurement columns available per type and phase.
 - `import_sources`: source URLs, imported row counts and import timestamps.
 - `constructor_reports`: view installed by the Quack service to retain source
@@ -153,6 +159,12 @@ one ID. Repeated imports update those IDs atomically and retain other aircraft.
 An aircraft missing from the reference uses the report family as its label.
 Empty Constructor date fields show the full engine history; entered bounds stay
 in effect when switching engines, while the previous chart zoom is reset.
+
+The **Maintenance** switch next to EGT Indication shows purple marks and dotted
+lines on every parameter row; hover displays ATA code, reason and UTC time.
+It reads only the selected engine/date range, bounded by report history with the
+same 60-day leading grace as the EGT page. One shared mark payload is cached and
+reused across rows. Toggling it does not requery or retransmit measurements.
 
 The report grain is an engine-position observation at its original report
 timestamp, not a takeoff/cruise join. No uniqueness constraint or synthetic

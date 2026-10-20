@@ -47,9 +47,16 @@ class ConstructorState(rx.State):
     start_date: str = ""
     end_date: str = ""
     smoothing_window: str = "26"
+    points_opacity: int = 20
     egt_indication_store: str = rx.LocalStorage(
         "false", name="ew_constructor_egt_indication"
     )
+    maintenance_store: str = rx.LocalStorage(
+        "false", name="ew_constructor_maintenance"
+    )
+    maintenance_data: dict = {}
+    maintenance_filter: str = ""
+    _maintenance_key: str = ""
     _predictions: list[tuple[datetime, float]] = []
     _predictions_key: str = ""
     timeline_start: str = ""
@@ -78,6 +85,19 @@ class ConstructorState(rx.State):
         return self.egt_indication_store == "true"
 
     @rx.var
+    def maintenance_enabled(self) -> bool:
+        return self.maintenance_store == "true"
+
+    def _maintenance_query_key(self):
+        return json.dumps([
+            self.selected_engine, self.start_date, self.end_date,
+            self._maintenance_codes(),
+        ])
+
+    def _maintenance_codes(self) -> list[str]:
+        return sorted({code.strip() for code in self.maintenance_filter.split(",") if code.strip()})
+
+    @rx.var
     def chart_height(self) -> str:
         return "100%" if self.chart_rows <= 3 else f"{self.chart_rows * 180 + 150}px"
 
@@ -93,6 +113,9 @@ class ConstructorState(rx.State):
 
     async def _refresh(self):
         self.error = ""
+        if self._maintenance_query_key() != self._maintenance_key:
+            self.maintenance_data = {}
+            self._maintenance_key = ""
         data_key = json.dumps(
             [
                 self.selected_engine,
@@ -128,7 +151,39 @@ class ConstructorState(rx.State):
             self._sent_params = []
         yield self._sync_url()
         if self.is_computing:
+            if self.maintenance_enabled:
+                yield ConstructorState.load_maintenance(self.chart_generation)
             yield ConstructorState.prepare_chart(self.chart_generation)
+
+    @rx.event(background=True)
+    async def load_maintenance(self, generation: int):
+        async with self:
+            key = self._maintenance_query_key()
+            if (
+                generation != self.chart_generation
+                or not self.maintenance_enabled
+                or not self.selected_engine
+                or key == self._maintenance_key
+            ):
+                return
+            family, eid = self.selected_engine.split(":", 1)
+            start, end = self.start_date, self.end_date
+            codes = self._maintenance_codes()
+        try:
+            data = await asyncio.to_thread(
+                flight_db.read_maintenance, family, eid, start, end, ata_codes=codes
+            )
+            async with self:
+                if key != self._maintenance_query_key() or not self.maintenance_enabled:
+                    return
+                self.maintenance_data = data
+                self._maintenance_key = key
+        except Exception:
+            async with self:
+                if key != self._maintenance_query_key() or not self.maintenance_enabled:
+                    return
+                logger.exception("Constructor maintenance load failed")
+                self.error = "Could not load maintenance marks. Toggle Maintenance to retry."
 
     @rx.event(background=True)
     async def prepare_chart(self, generation: int):
@@ -347,6 +402,7 @@ class ConstructorState(rx.State):
         # Browser refs disappear on reload/navigation; the server cache survives.
         # Reuse computed rows, but resend their arrays to this new chart mount.
         self._sent_params = []
+        self.maintenance_data = dict(self.maintenance_data)
         self.has_chart = False
         try:
             # Reflex's query_parameters drops blank values (params=, start=).
@@ -408,6 +464,32 @@ class ConstructorState(rx.State):
         self.egt_indication_store = "true" if enabled else "false"
         async for update in self._refresh():
             yield update
+
+    @rx.event
+    async def set_maintenance(self, enabled: bool):
+        self.maintenance_store = "true" if enabled else "false"
+        self.error = ""
+        if enabled:
+            yield ConstructorState.load_maintenance(self.chart_generation)
+
+    @rx.event
+    def set_points_opacity(self, value: str):
+        try:
+            self.points_opacity = max(0, min(100, int(value)))
+        except ValueError:
+            return
+
+    @rx.event
+    async def set_maintenance_filter(self, value: str):
+        previous = self._maintenance_codes()
+        self.maintenance_filter = value
+        if previous == self._maintenance_codes():
+            return
+        self.maintenance_data = {}
+        self._maintenance_key = ""
+        self.error = ""
+        if self.maintenance_enabled:
+            yield ConstructorState.load_maintenance(self.chart_generation)
 
     @rx.event
     async def reset_params(self):

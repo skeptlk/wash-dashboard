@@ -13,6 +13,7 @@ from pathlib import Path
 import re
 
 from .quack import QuackConnectionError, connect_remote, sql_literal, transaction
+from .maintenance import UTC_COLUMNS_SQL, from_utc_rows, validate_rows, write_snapshot
 from .postgres_diagnostics import (
     PasswordFileError,
     configured_password,
@@ -161,6 +162,16 @@ def postgres_read_cursor(db):
 class PostgresSource:
     def __init__(self, db, max_rows=20000):
         self.db, self.max_rows = db, max_rows
+
+    def maintenance(self):
+        # Full active snapshot: mutation_time is nullable, so a cursor could miss
+        # corrections/deletions. About 5k rows; no flight watermark dependency.
+        with postgres_read_cursor(self.db) as cur:
+            cur.execute(
+                f"SELECT {UTC_COLUMNS_SQL} FROM ecmapp.maintenance "
+                "WHERE deleted IS NOT TRUE ORDER BY id"
+            )
+            return validate_rows(from_utc_rows(cur.fetchall()))
 
     def watermarks(self):
         # Explicit UTC conversion: source reports are timestamp WITHOUT time zone.
@@ -448,6 +459,10 @@ def sync(
     max_windows=None,
     dry_run=False,
 ):
+    maintenance = source.maintenance()
+    if not dry_run:
+        write_snapshot(sink.execute, sink.atomic, maintenance)
+    LOG.info("Maintenance: %s active marks%s", len(maintenance), " (dry run)" if dry_run else "")
     sink.setup(dry_run=dry_run)
     windows, total = 0, 0
     for family, aircraft, phase, watermark in source.watermarks():
