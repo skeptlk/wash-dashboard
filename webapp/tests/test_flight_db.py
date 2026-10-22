@@ -182,12 +182,14 @@ def test_installations_use_full_engine_history_across_phases(database):
               AND flight_datetime = '2025-01-01 01:02:03'""")
         db.execute("""INSERT INTO onwing (engine_id, install_datetime, removal_datetime)
             VALUES ('101', '2024-12-01', '2024-12-02'),
-                   ('101', '2025-01-01 01:02:03', NULL)""")
+                   ('101', '2025-01-01 01:02:03', NULL),
+                   ('101', '2024-12-01 01:02:03', '2024-12-01 01:02:02')""")
     _, events = flight_db.read_trends(
         "B737", "101", ["EGTHDM@TAKEOFF"], "", "", path=database
     )
     installs = [dt for dt, kind, _ in events if kind == "Install"]
-    assert installs == [first, pd.Timestamp("2025-01-02 10:00")]
+    assert installs == [first - pd.DateOffset(months=1), first, pd.Timestamp("2025-01-02 10:00")]
+    assert not any(dt < first - pd.DateOffset(months=1) for dt, _, _ in events)
     assert (pd.Timestamp("2024-12-02"), "Removal", None) in events
     _, narrowed = flight_db.read_trends(
         "B737", "101", ["DEGT@CRUISE"], "2025-01-02", "", path=database
@@ -196,6 +198,8 @@ def test_installations_use_full_engine_history_across_phases(database):
 
 
 def test_early_installation_does_not_extend_chart_timeline(database):
+    with duckdb.connect(str(database)) as db:
+        db.execute("UPDATE onwing SET install_datetime = '2024-01-01' WHERE engine_id = '102'")
     fig = build_chart("B737", "102", ["EGTHDM@TAKEOFF"], "", "", path=database)
     assert len(next(trace for trace in fig.data if trace.name == "Install").x) == 0
     assert not fig.layout.shapes
@@ -393,18 +397,26 @@ def test_constructor_url_roundtrip_and_zoom(database, monkeypatch, route):
 
     async def run():
         state = state_at("http://localhost" + route + "?" + urlencode(query))
+        # Reflex hydrates these browser settings before the page load event.
+        state.smoothing_window = "17"
+        state.points_opacity_store = "45"
+        state.maintenance_store = "true"
+        state.maintenance_filter = "243, 330"
         _ = await _settle(state, state.on_load())
         assert not state.error and state.has_chart
         assert state.selected_engine == query["engine"]
         assert state.selected_params == query["params"].split(",")
-        assert state.smoothing_window == "3"
+        assert state.smoothing_window == "17"
+        assert state.points_opacity == 45
+        assert state.maintenance_enabled
+        assert state.maintenance_filter == "243, 330"
         assert list(state.chart_figure.layout.xaxis.range) == [
             query["x_start"],
             query["x_end"],
         ]
-        url = sync_url(state, "http://localhost" + route + "?unrelated=keep")
+        url = sync_url(state, "http://localhost" + route + "?unrelated=keep&smoothing=3")
         assert parse_qs(urlsplit(url).query) == {
-            k: [v] for k, v in {**query, "unrelated": "keep"}.items()
+            k: [v] for k, v in {**query, "unrelated": "keep"}.items() if k != "smoothing"
         }
         assert sync_url(state, "http://localhost/egt") == "http://localhost/egt"
         restored = state_at(url)
@@ -1150,21 +1162,22 @@ def test_maintenance_query_clips_in_utc_and_retains_same_time_actions(database):
             ('101', '2026-01-01 00:00:00+00', '330', 7, 'after reports'),
             ('101', NULL, '330', 8, 'no date')""")
     marks = flight_db.read_maintenance("B737", "101", "2025-01-02", "2025-01-02", database)
-    assert marks["x"] == [1735776000000]
-    assert marks["customdata"] == [[
-        "<b>ATA 330</b><br>wash &lt;test&gt;<br><br><b>ATA 340</b><br>other",
-        "Engine ID: 101\nDatetime: 2025-01-02T00:00:00+00:00\nReason: wash <test>\n\nother",
-    ]]
+    assert marks["x"] == [1735776000000, 1735776000000]
+    assert marks["codes"] == ["330", "340"]
+    assert marks["customdata"][0] == [
+        "<b>ATA 330</b><br>wash &lt;test&gt;",
+        "Engine ID: 101\nDatetime: 2025-01-02T00:00:00+00:00\nReason: wash <test>",
+    ]
     filtered = flight_db.read_maintenance(
         "B737", "101", "2025-01-02", "2025-01-02", database, ata_codes=["340"]
     )
-    assert filtered["x"] == marks["x"]
+    assert filtered["x"] == marks["x"][:1]
     assert filtered["customdata"][0][0] == "<b>ATA 340</b><br>other"
     assert filtered["customdata"][0][1].endswith("Reason: other")
     assert flight_db.read_maintenance(
         "B737", "101", "", "", database, ata_codes=["33", "330' OR true --"]
     )["x"] == []
-    assert len(flight_db.read_maintenance("B737", "101", "", "", database)["x"]) == 3
+    assert len(flight_db.read_maintenance("B737", "101", "", "", database)["x"]) == 4
     assert flight_db.read_maintenance("B737", "missing", "", "", database)["x"] == []
 
 

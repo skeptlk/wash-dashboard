@@ -151,7 +151,8 @@ def read_trends(
 
     The end date includes the entire selected day. Null readings do not count
     towards the rolling window, matching the EGT page's trailing mean.
-    Installations before the engine's full report history are hidden, independent
+    Events more than one calendar month before the engine's full report history
+    are hidden, independent
     of the selected parameter and date window.
     """
     lo = pd.Timestamp(start) if start else None
@@ -203,23 +204,22 @@ def read_trends(
             series.append((entry, frame))
         history = db.execute(
             f"""
-            SELECT CASE WHEN install_datetime >= (
-                SELECT min(flight_datetime) FROM reports
-                WHERE aircraft_type = {sql_literal(aircraft_type)}
-                  AND engine_id = {sql_literal(engine_id)}
-            ) THEN install_datetime END AS install_datetime,
-                removal_datetime, reason_for_removal
+            SELECT install_datetime, removal_datetime, reason_for_removal,
+                (SELECT min(flight_datetime) - INTERVAL '1 month' FROM reports
+                 WHERE aircraft_type = {sql_literal(aircraft_type)}
+                   AND engine_id = {sql_literal(engine_id)}) AS earliest_event
             FROM onwing WHERE engine_id = {sql_literal(engine_id)}
         """,
         ).fetchall()
     events = [
         (dt, kind, reason)
-        for installed, removed, removal_reason in history
+        for installed, removed, removal_reason, earliest in history
         for dt, kind, reason in (
             (installed, "Install", None),
             (removed, "Removal", removal_reason),
         )
-        if dt is not None and (lo is None or lo <= dt) and (hi is None or dt < hi)
+        if dt is not None and earliest is not None and dt >= earliest
+        and (lo is None or lo <= dt) and (hi is None or dt < hi)
     ]
     return series, sorted(set(events), key=lambda e: e[0])
 
@@ -299,13 +299,13 @@ def read_maintenance(aircraft_type, engine_id, start, end, path=None, *, ata_cod
               {filters}
             ORDER BY m.maint_datetime, m.id
         """).fetchall()
-    # Coincident actions share one visible marker with all reasons available;
-    # otherwise Plotly would hide all but the top marker's hover text.
+    # Combine coincident actions of the same code; different codes get separate
+    # colored markers, vertically staggered by the browser overlay.
     grouped = {}
     for dt, ata, reason in rows:
-        grouped.setdefault(dt, []).append((ata, reason or ""))
+        grouped.setdefault((dt, ata), []).append((ata, reason or ""))
     customdata = []
-    for dt, actions in grouped.items():
+    for (dt, _), actions in grouped.items():
         timestamp = pd.Timestamp(dt, unit="ms", tz="UTC").isoformat()
         labels = []
         for ata, reason in actions:
@@ -324,6 +324,7 @@ def read_maintenance(aircraft_type, engine_id, start, end, path=None, *, ata_cod
             + "\n\n".join(reason for _, reason in actions),
         ])
     return {
-        "x": list(grouped),
+        "x": [dt for dt, _ in grouped],
+        "codes": [ata for _, ata in grouped],
         "customdata": customdata,
     }

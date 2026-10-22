@@ -47,6 +47,13 @@ function constructorPointOpacity(ref, figure, percent) {
     return result;
 }
 
+function constructorAtaColor(code) {
+    const palette = ['#8b5cf6', '#d97706', '#0891b2', '#db2777', '#65a30d', '#6366f1'];
+    let hash = 0;
+    for (const char of String(code)) hash = (hash * 31 + char.charCodeAt(0)) >>> 0;
+    return palette[hash % palette.length];
+}
+
 function constructorMaintenanceFigure(ref, figure, marks, enabled) {
     const previous = ref.current;
     if (previous && previous.figure === figure && previous.marks === marks
@@ -58,8 +65,15 @@ function constructorMaintenanceFigure(ref, figure, marks, enabled) {
         // Like measurement traces, use UTC wall-clock strings: numeric Plotly
         // date coordinates otherwise shift with the browser's timezone.
         const x = marks.x.map(ms => new Date(ms).toISOString().slice(0, -1));
+        const codes = marks.codes || x.map(() => '');
+        const positions = new Map();
+        const y = x.map(dt => {
+            const count = positions.get(dt) || 0;
+            positions.set(dt, count + 1);
+            return 0.90 - count * 0.09;
+        });
         arrays = {
-            x, y: x.map(() => 0.96), customdata: marks.customdata,
+            x, y, codes, colors: codes.map(constructorAtaColor), customdata: marks.customdata,
             lineX: x.flatMap(dt => [dt, dt, null]),
             lineY: x.flatMap(() => [0, 1, null]),
             firstMark: Math.min(...marks.x) - 60000,
@@ -79,9 +93,11 @@ function constructorMaintenanceFigure(ref, figure, marks, enabled) {
                 opacity: 0.35, hoverinfo: 'skip', showlegend: false,
                 legendgroup: 'maintenance', uid: 'maintenance-lines-' + primary,
             }, {
-                ...axes, type: 'scatter', mode: 'markers',
+                ...axes, type: 'scatter', mode: 'markers+text',
                 x: arrays.x, y: arrays.y, customdata: arrays.customdata,
-                marker: {color: '#84968b', symbol: 'diamond', size: 7},
+                marker: {color: arrays.colors, symbol: 'diamond', size: 7},
+                text: arrays.codes, textposition: 'top center',
+                textfont: {size: 9}, cliponaxis: false,
                 name: 'Maintenance', legendgroup: 'maintenance', showlegend: first,
                 uid: 'maintenance-marks-' + primary,
                 hoverlabel: {

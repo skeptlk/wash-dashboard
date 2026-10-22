@@ -77,10 +77,20 @@ const raw2 = {...raw, xaxis: 'x2', yaxis: 'y3'};
 const base = {data: [raw, raw2], layout: {
     xaxis: {autorangeoptions: {clipmin: 1000}, range: [1000, 3000]},
 }};
-const marks = {x: Array.from({length: 1000}, (_, i) => i),
+const marks = {codes: Array.from({length: 1000}, (_, i) => i % 2 ? '330' : '243'), x: Array.from({length: 1000}, (_, i) => i),
     customdata: Array(1000).fill(['ATA 330<br>reason', 'Engine ID: 101\\nDatetime: 1970-01-01T00:00:00Z\\nReason: reason'])};
 const overlay = constructorMaintenanceFigure(overlayRef, base, marks, true);
 assert.equal(overlay.data.length, 6);
+assert.equal(overlay.data[3].mode, 'markers+text');
+assert.equal(overlay.data[3].text[0], '243');
+assert.equal(overlay.data[3].marker.color[0], constructorAtaColor('243'));
+assert.notEqual(constructorAtaColor('243'), constructorAtaColor('330'));
+const filteredOverlay = constructorMaintenanceFigure({current: null}, base,
+    {x: [0], codes: ['243'], customdata: [marks.customdata[0]]}, true);
+assert.equal(filteredOverlay.data[3].marker.color[0], overlay.data[3].marker.color[0]);
+const coincident = constructorMaintenanceFigure({current: null}, base,
+    {x: [0, 0], codes: ['243', '330'], customdata: marks.customdata.slice(0, 2)}, true);
+assert.notEqual(coincident.data[3].y[0], coincident.data[3].y[1]);
 assert.equal(overlay.data[0], raw);
 assert.equal(overlay.data[1], raw2);
 assert.equal(overlay.data[3].x, overlay.data[5].x);

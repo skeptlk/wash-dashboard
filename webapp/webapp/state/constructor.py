@@ -46,8 +46,9 @@ class ConstructorState(rx.State):
     selected_params: list[str] = []
     start_date: str = ""
     end_date: str = ""
-    smoothing_window: str = "26"
+    smoothing_window: str = rx.LocalStorage("26", name="ew_constructor_smoothing_window")
     points_opacity: int = 20
+    points_opacity_store: str = rx.LocalStorage("20", name="ew_constructor_points_opacity")
     egt_indication_store: str = rx.LocalStorage(
         "false", name="ew_constructor_egt_indication"
     )
@@ -55,7 +56,7 @@ class ConstructorState(rx.State):
         "false", name="ew_constructor_maintenance"
     )
     maintenance_data: dict = {}
-    maintenance_filter: str = ""
+    maintenance_filter: str = rx.LocalStorage("", name="ew_constructor_maintenance_filter")
     _maintenance_key: str = ""
     _predictions: list[tuple[datetime, float]] = []
     _predictions_key: str = ""
@@ -404,6 +405,9 @@ class ConstructorState(rx.State):
         self._sent_params = []
         self.maintenance_data = dict(self.maintenance_data)
         self.has_chart = False
+        if not self.smoothing_window.isdigit() or not 1 <= int(self.smoothing_window) <= 1000:
+            self.smoothing_window = "26"
+        self.set_points_opacity(self.points_opacity_store)
         try:
             # Reflex's query_parameters drops blank values (params=, start=).
             params = dict(parse_qsl(self.router.url.query, keep_blank_values=True))
@@ -476,6 +480,7 @@ class ConstructorState(rx.State):
     def set_points_opacity(self, value: str):
         try:
             self.points_opacity = max(0, min(100, int(value)))
+            self.points_opacity_store = str(self.points_opacity)
         except ValueError:
             return
 
@@ -572,9 +577,6 @@ class ConstructorState(rx.State):
                     pid for pid in params["params"].split(",") if pid in available
                 )
             )
-        window = params.get("smoothing", "")
-        if window.isdigit() and 1 <= int(window) <= 1000:
-            self.smoothing_window = window
         self.timeline_start = self.timeline_end = ""
         lo, hi = params.get("x_start", ""), params.get("x_end", "")
         if self._valid_timeline(lo, hi):
@@ -587,7 +589,6 @@ class ConstructorState(rx.State):
                 "start": self.start_date,
                 "end": self.end_date,
                 "params": ",".join(self.selected_params),
-                "smoothing": self.smoothing_window,
                 "x_start": self.timeline_start,
                 "x_end": self.timeline_end,
             }
@@ -595,6 +596,7 @@ class ConstructorState(rx.State):
         return rx.call_script(
             "(() => { const url = new URL(window.location.href);"
             "if (!['', '/constructor'].includes(url.pathname.replace(/\\/$/, ''))) return;"
+            "url.searchParams.delete('smoothing');"
             f"for (const [key, value] of Object.entries({params})) {{"
             "if (value || ['start', 'end', 'params'].includes(key)) url.searchParams.set(key, value);"
             "else url.searchParams.delete(key);"
