@@ -488,7 +488,8 @@ def remote_sink(tmp_path, monkeypatch):
                 if proc.poll() is not None or time.monotonic() > deadline:
                     pytest.fail("Quack server failed to start")
                 time.sleep(0.05)
-            with syncer.connect_remote(read_only=False) as db:
+            from webapp.data.quack import connect_remote
+            with connect_remote(read_only=False) as db:
                 yield syncer.QuackSink(db)
         finally:
             proc.terminate()
@@ -545,3 +546,118 @@ def test_actual_quack_schema_merge_replay_and_transaction(remote_sink):
     sink.execute = original
     assert sink.execute("SELECT max(egthdm) FROM reports").fetchone()[0] == 10
     assert sink.execute("SELECT count(*) FROM onwing").fetchone()[0] == 1
+
+
+@pytest.fixture
+def exchange(monkeypatch):
+    from io import BytesIO
+    from botocore.exceptions import ClientError
+    from webapp.data.sync_s3 import Store
+
+    class Objects:
+        def __init__(self):
+            self.files = {}
+
+        def put_object(self, *, Key, Body, IfNoneMatch=None, **options):
+            if IfNoneMatch == "*" and Key in self.files:
+                raise FileExistsError(Key)
+            self.files[Key] = Body
+
+        def get_object(self, *, Key, **options):
+            if Key not in self.files:
+                raise ClientError({"Error": {"Code": "NoSuchKey"}}, "GetObject")
+            return {"Body": BytesIO(self.files[Key])}
+
+    store = Store(Objects(), "test", "sync")
+    monkeypatch.setattr(Store, "from_env", lambda: store)
+    return store
+
+
+def test_s3_partial_export_and_lost_ack(exchange, sink, monkeypatch):
+    from datetime import timezone
+    from webapp.data.sync_s3 import import_pending
+
+    source = Source()
+    source.marks = [("new", DT(2025, 1, 1, tzinfo=timezone.utc), "330", 1, "wash")]
+    import_pending(exchange, sink)
+    initial = exchange.client.files.copy()
+    syncer.export_batch(source, dry_run=True, max_windows=1)
+    assert exchange.client.files == initial
+    source.fail_at = 3
+    with pytest.raises(RuntimeError):
+        syncer.export_batch(source, dry_run=False)
+    import_pending(exchange, sink)
+    assert sink.checkpoint("B737", "00123", "TAKEOFF") is None
+    syncer.export_batch(source, dry_run=False, max_windows=2)
+    published = exchange.client.files.copy()
+    syncer.export_batch(source, dry_run=False)
+    assert exchange.client.files == published
+    with monkeypatch.context() as patch:
+        def fail_ack(*args, **kwargs):
+            raise OSError("offline")
+
+        patch.setattr(exchange, "write_json", fail_ack)
+        with pytest.raises(OSError):
+            import_pending(exchange, sink)
+    import_pending(exchange, sink)
+    assert sink.execute("SELECT count(*) FROM reports").fetchone() == (3,)
+    assert sink.execute("SELECT count(*) FROM maintenance").fetchone() == (1,)
+    assert sink.checkpoint("B737", "00123", "TAKEOFF")[0] == DT(2025, 1, 15)
+    source.marks = []
+    syncer.export_batch(source, dry_run=False)
+    assert source.calls[-2][0] == DT(2025, 1, 15)
+    import_pending(exchange, sink)
+    assert sink.execute("SELECT count(*) FROM maintenance").fetchone() == (0,)
+    assert sink.execute("SELECT count(*) FROM reports").fetchone() == (5,)
+
+
+def test_s3_corrupt_snapshot_preserves_checkpoint(exchange, sink):
+    from webapp.data.sync_s3 import import_pending
+
+    source = Source()
+    syncer.sync(source, sink, max_windows=1)
+    import_pending(exchange, sink)
+    syncer.export_batch(source, dry_run=False, max_windows=1)
+    assert source.calls[-1][0] == DT(2025, 1, 8)
+    key = next(k for k in exchange.client.files if k.endswith("/reports.parquet"))
+    exchange.client.files[key] = b"bad"
+    with pytest.raises(syncer.SourceDataError, match="checksum"):
+        import_pending(exchange, sink)
+    assert sink.checkpoint("B737", "00123", "TAKEOFF")[0] == DT(2025, 1, 8)
+
+
+def test_s3_to_quack(exchange, remote_sink):
+    from webapp.data.sync_s3 import import_pending
+
+    import_pending(exchange, remote_sink)
+    syncer.export_batch(Source(), dry_run=False, max_windows=1)
+    import_pending(exchange, remote_sink)
+    assert remote_sink.execute("SELECT count(*) FROM reports").fetchone() == (2,)
+    assert remote_sink.execute("SELECT count(*) FROM onwing").fetchone() == (1,)
+
+
+def test_s3_first_export_empty_window_and_concurrent_publish(exchange, sink):
+    from webapp.data.sync_s3 import BatchWriter, import_pending
+
+    sink.execute("""INSERT INTO reports VALUES
+        ('B737','00123',1,'TAKEOFF','2025-01-07','old',NULL,NULL),
+        ('B737','00123',2,'TAKEOFF','2025-01-05','old',NULL,NULL)""")
+    import_pending(exchange, sink)
+    expected_start = DT(2025, 1, 4)
+
+    class Empty(Source):
+        def window(self, family, aircraft, phase, start, end):
+            assert start == expected_start
+            return [], []
+
+    first = BatchWriter(exchange)
+    other = BatchWriter(exchange)
+    for batch in (first, other):
+        syncer.sync(Empty(), batch, max_windows=1)
+    first.publish()
+    with pytest.raises(FileExistsError):
+        other.publish()
+    import_pending(exchange, sink)
+    assert exchange.read_json("state.json")["acknowledged"] == first.directory
+    assert sink.checkpoint("B737", "00123", "TAKEOFF")[0] == DT(2025, 1, 11)
+    assert sink.execute("SELECT count(*) FROM reports").fetchone() == (2,)

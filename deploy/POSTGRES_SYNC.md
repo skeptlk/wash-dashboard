@@ -1,9 +1,54 @@
-# PostgreSQL → Quack: Windows 10 ingestion
+# PostgreSQL → S3 → Quack
 
-`webapp.data.sync_flights` runs once and exits. Schedule it every ten minutes on
-one designated Windows machine. It reads PostgreSQL using a read-only session,
-and writes to the existing Quack service; it never opens the server's database
-file. Python 3.12+ x64 is required. No Reflex, DVC or pandas installation is needed.
+One Windows exporter reads PostgreSQL and publishes Parquet with ZSTD compression.
+One Linux importer reads the same private S3 prefix and applies the data through
+the local Quack service. Both commands run once and exit. Use Python 3.12+ x64.
+
+## Exchange and recovery
+
+Use a dedicated private prefix in Yandex Object Storage. Both accounts need
+GetObject and permission to distinguish missing keys (ListBucket). The exporter
+writes `batches/` and `ready/`. Only the importer writes `state.json`. Use a
+trusted writer for this prefix, since a complete maintenance snapshot can remove
+rows. Use the same parameter catalog on both machines.
+
+1. Run the server command first. It creates `state.json` with a unique ticket,
+   existing checkpoints and per-stream bootstrap times from Quack.
+2. The exporter uploads `batches/<uuid>/maintenance.parquet`, then per-window
+   `<index>/reports.parquet` and `<index>/onwing.parquet`. It publishes
+   `ready/<ticket>.json` last with row counts, checksums and window metadata.
+   An interrupted upload without a manifest is ignored. Bound the first batch
+   with `--max-windows` to limit repeated work after interruptions.
+3. The next importer invocation verifies each file before applying it. It commits
+   maintenance and each window separately. On success it replaces `state.json`
+   with the acknowledged batch ID, updated positions and a fresh ticket.
+4. While a manifest is pending, regular export runs exit successfully without
+   publishing another batch. A failed import retries the same batch, including
+   previously committed windows. The merges and snapshot replacements are
+   idempotent. Fix a missing or damaged file before retrying. Keep the state
+   and pending batch available until acknowledgement. Uploaded objects remain
+   in S3, including older manifests and unreferenced partial uploads.
+
+## Linux importer
+
+Run from the repository root as the account with access to the local Quack
+token and S3 profile. Install the same pinned dependencies on both machines.
+The existing Quack extension and service must be available on the server.
+
+```bash
+.venv/bin/python -m pip install -r deploy/requirements-sync.txt
+set -a
+. /etc/ecm/quack.env
+set +a
+export SYNC_BUCKET=ecm-data SYNC_PREFIX=sync/postgres/v1
+export SYNC_PROFILE=yandex
+.venv/bin/python deploy/import_postgres_sync.py
+```
+
+Omit SYNC_PROFILE for the default boto3 credentials chain. Repeat the importer
+with this environment after a Windows export, then schedule it every five minutes.
+One importer per prefix must use the same local lock file. Configure the service
+account for `quack:127.0.0.1:9494` using the existing server environment.
 
 ## Source contract and pivot
 
@@ -70,7 +115,7 @@ provided in `external_schema`.
   flight_datetime)`. `engine_id` is a value, not part of the identity. Repeating a
   window updates existing rows and does not append copies. Pre-existing duplicate
   snapshot keys are preserved, not silently removed.
-- An interrupted run resumes its captured target from the last committed boundary.
+- After acknowledgement, the next export resumes at the committed boundary.
   Boundary timestamps are intentionally included again. Even a lost commit response
   is safe: the next run reads the server checkpoint.
 - On the first run, the start is the earlier of the two engine-position maxima for
@@ -128,43 +173,34 @@ PYTHONPATH=webapp python -m webapp.data.import_maintenance /path/to/maintenance.
 The CSV importer validates the full file before writing and skips deleted rows.
 It upserts supplied active IDs and verifies their stored values; it does not remove
 newer IDs absent from the dated CSV. Subsequent PostgreSQL runs reconcile the full
-active snapshot. No new scheduling task is required.
+active snapshot. Schedule both stages as described above.
 
-## Python-only launcher (no PowerShell script execution)
+## Windows exporter
 
-Run `deploy/run_postgres_sync.py` directly with Python. It sets the package path,
-loads configuration, opens the optional SSH tunnel, and calls the same ingestion
-module. It does not invoke PowerShell or require changing its execution policy.
-The already-configured `deploy/postgres-sync.local.psd1` is reused as a data file:
-the Python reader accepts the example's flat, single-quoted strings and integer
-values, including comments, UTF-8/BOM and UTF-16. It does not evaluate expressions
-or variable interpolation. No additional Python dependencies are needed.
-
-From the existing checkout on Windows:
+Stop the old scheduled task while switching versions. Run from the checkout root.
 
 ```powershell
-.\.venv-sync\Scripts\python.exe deploy\run_postgres_sync.py --dry-run --max-windows 1
-```
-
-An alternate config is selected with `--config C:\path\postgres-sync.local.psd1`.
-All ingestion options (`--since`, `--aircraft`, `--window-days`, etc.) are forwarded;
-explicit command-line options override config defaults. The existing OS lock is
-acquired before SSH starts. The former `.ps1` launcher remains available for
-existing installations but is not needed for these instructions.
-
-## Install and verify
-
-Place this repository at, for example, `C:\engine-wash`. In PowerShell:
-
-```powershell
-Set-Location C:\engine-wash
-py -3.12 -m venv .venv-sync
 .\.venv-sync\Scripts\python.exe -m pip install -r deploy\requirements-sync.txt
-Copy-Item deploy\postgres-sync.example.psd1 deploy\postgres-sync.local.psd1
 ```
 
-Edit the local configuration with the actual PostgreSQL host/database/account,
-Quack token path and SSH destination/key. Store passwords in `PGPASSFILE` using
+For a new installation create the environment with `py -3.12 -m venv .venv-sync`
+and copy `deploy/postgres-sync.example.psd1` to `deploy/postgres-sync.local.psd1`.
+For an existing file retain PG* and WINDOW_DAYS. Remove SSH_HOST, SSH_LOCAL_PORT,
+SSH_IDENTITY_FILE, FLIGHT_QUACK_URL, QUACK_TOKEN_FILE and DUCKDB_EXTENSION_DIRECTORY.
+Add these fields inside the existing hashtable.
+
+```powershell
+    SYNC_BUCKET = 'ecm-data'
+    SYNC_PREFIX = 'sync/postgres/v1'
+    SYNC_PROFILE = 'yandex'
+```
+
+The Python launcher accepts single-quoted strings and integer literals, including
+UTF-8/BOM and UTF-16. Use `--config` to select another file. The PowerShell
+wrapper forwards its arguments to the same launcher. The task account needs
+its own configured AWS profile. Keep credentials outside the checkout.
+
+Store passwords in `PGPASSFILE` using
 `host:port:database:user:password` format. Restrict the secrets directory to the
 scheduled-task account. Adapt PostgreSQL TLS settings to the production certificate
 policy (`verify-full` and `PGSSLROOTCERT` when available).
@@ -179,55 +215,20 @@ The configured file takes precedence over an inherited `PGPASSWORD`; only
 `--ask-password` overrides it. Direct DSN-based clients or clients without an
 explicit `PGPASSFILE` keep the driver's native credential lookup.
 
-The optional wrapper tunnel uses Windows OpenSSH, key authentication and an existing
-trusted `known_hosts` entry. Run SSH interactively once as the scheduled-task account
-to validate the host and key; do not disable host-key verification. If the key is
-passphrase-protected, provide an SSH agent available to that account. The wrapper
-opens `127.0.0.1:19494 → server 127.0.0.1:9494`, then stops only its own SSH process.
-Set `SSH_HOST = ''` to use an already-managed tunnel/endpoint.
-
-Install Quack once **as the scheduled-task account**, using the same extension path
-as the configuration (DuckDB 1.5.6 must match the server):
+After server initialization, test a read and publish one window.
 
 ```powershell
-$env:PYTHONPATH = 'C:\engine-wash\webapp'
-$env:DUCKDB_EXTENSION_DIRECTORY = 'C:\engine-wash-secrets\duckdb-extensions'
-.\.venv-sync\Scripts\python.exe -m webapp.data.quack install
-
-# Read-only preview: validates source SQL, engine joins and representative windows.
-.\.venv-sync\Scripts\python.exe deploy\run_postgres_sync.py --dry-run --max-windows 3
-
-# First bounded import; subsequent invocations resume from its committed cursor.
-.\.venv-sync\Scripts\python.exe deploy\run_postgres_sync.py --max-windows 10
-# Full catch-up / normal recurring run:
-.\.venv-sync\Scripts\python.exe deploy\run_postgres_sync.py
+.\.venv-sync\Scripts\python.exe deploy\run_postgres_sync.py --dry-run --max-windows 1
+.\.venv-sync\Scripts\python.exe deploy\run_postgres_sync.py --max-windows 1
 ```
 
-The commands above launch Python directly; no PowerShell script execution is
-required. Logs rotate under `data\sync-logs\sync.log`; SSH errors are separate.
-Exit 0 means success, unchanged state, or a requested window budget reached. Exit 1
-means failure; previously committed windows remain safe. Driver error SQL and
-credentials are not logged. Connection logs identify the PostgreSQL/Quack stage.
-Quack logs include the local DuckDB version and extension directory, and distinguish
-token reading, client initialization, extension loading, catalog attachment and
-catalog selection. Failures preserve the original driver detail with the supplied
-token, its SQL-escaped/URL-encoded forms and endpoint URI masked. Windows token
-files may be UTF-8 (with/without BOM) or UTF-16. A failure during Quack connection
-happens before the connector reads `onwing` or source reports.
-Recognized PostgreSQL errors explain missing/rejected passwords, DNS, TCP, SSL,
-server access rules, or missing database/user, and include SQLSTATE when available.
-Unclassified errors require checking PostgreSQL server logs for application
-`engine-wash-sync` at the failure time. Validation errors include an actionable
-explanation; for connection errors also check SSH/Quack logs and configured paths.
-
-For direct Python use, set standard libpq `PGHOST`, `PGDATABASE`, `PGUSER`,
-`PGPASSFILE`, etc., or `SYNC_POSTGRES_DSN`. Quack uses the existing
-`FLIGHT_QUACK_URL`, `QUACK_TOKEN_FILE` and `DUCKDB_EXTENSION_DIRECTORY` variables.
-`python -m webapp.data.sync_flights --help` lists filtering and replay options.
+Run the importer again and check for `Acknowledged` and the matching batch ID.
+For regular exports omit `--max-windows`. Logs rotate under `data\sync-logs`.
+The read-only preview uses the last server state without publishing files.
 
 ## Diagnose PostgreSQL independently
 
-If the connection fails before Quack is opened, test PostgreSQL alone:
+Test the PostgreSQL credentials independently.
 
 ```powershell
 .\.venv-sync\Scripts\python.exe deploy\run_postgres_sync.py --check-postgres
@@ -235,7 +236,7 @@ If the connection fails before Quack is opened, test PostgreSQL alone:
 .\.venv-sync\Scripts\python.exe deploy\run_postgres_sync.py --check-postgres --ask-password
 ```
 
-These modes skip SSH/Quack and ingestion, and run only `SELECT 1`. The prompted
+These modes skip S3 and ingestion, and run only `SELECT 1`. The prompted
 password is not saved. Diagnostics report whether PGPASSFILE can be read, whether
 it has UTF-16/UTF-8 BOM, and whether its first four fields match the explicit PG*
 settings. This is a file-format check, not verification of the password by the
@@ -257,14 +258,14 @@ Create a task under the same account used above:
 3. Arguments: `"C:\engine-wash\deploy\run_postgres_sync.py"`.
 4. Start in: `C:\engine-wash`.
 5. Run whether the user is logged on or not, using the account with access to the
-   secrets, SSH key/agent and network. Test this exact execution mode manually.
+   password file, S3 profile and network. Test this exact execution mode manually.
 6. Settings: **Do not start a new instance**; allow catch-up to run for longer than
    ten minutes. Disable a short execution-time limit; the Python script already
    limits each PostgreSQL query. Enable “Run task as soon as possible after a
    scheduled start is missed”. Keep the machine awake and network connected.
 
 A long first run remains active while repeated triggers are ignored. If stopped,
-the next invocation resumes from its last committed window. Check Last Run Result
+the next invocation resumes from its last acknowledged window. Check Last Run Result
 and the log after the first scheduled run.
 
 References: [Quack protocol](https://duckdb.org/docs/current/quack/overview),

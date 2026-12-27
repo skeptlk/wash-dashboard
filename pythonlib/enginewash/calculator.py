@@ -196,7 +196,7 @@ class WashCalculator:
                 df["flight_datetime"].dt.tz_convert("UTC").dt.tz_localize(None)
             )
         df = df.sort_values("flight_datetime").reset_index(drop=True)
- 
+
         if "float_value_smooth" not in df.columns or sum(df["float_value_smooth"].isna()) > 0:
             df["float_value_smooth"] = smooth_series(
                 df["float_value"],
@@ -326,7 +326,7 @@ class WashCalculator:
                 else None
             )
             hours_loe = (
-                int(round(hrs_loss - hrs_wash))
+                round(hrs_loss - hrs_wash)
                 if hrs_wash is not None and hrs_loss is not None
                 else None
             )

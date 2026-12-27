@@ -133,26 +133,18 @@ def test_missing_token_file_has_actionable_stage(tmp_path, monkeypatch):
 
 
 def test_sync_prints_safe_quack_error(tmp_path, monkeypatch, caplog):
-    import sys
-    from contextlib import nullcontext
-    from types import SimpleNamespace
-    from webapp.data import sync_flights
+    from webapp.data import sync_s3
 
-    monkeypatch.delenv("PGPASSFILE", raising=False)
-    monkeypatch.setitem(
-        sys.modules,
-        "psycopg",
-        SimpleNamespace(connect=lambda *a, **kw: nullcontext(object())),
-    )
+    monkeypatch.setattr(sync_s3.Store, "from_env", lambda: object())
 
     def fail(**kwargs):
         raise quack.QuackConnectionError(
             "Could not connect during loading Quack extension. Detail: missing extension"
         )
 
-    monkeypatch.setattr(sync_flights, "connect_remote", fail)
+    monkeypatch.setattr(quack, "connect_remote", fail)
     with pytest.raises(SystemExit):
-        sync_flights.main(["--dry-run", "--lock-file", str(tmp_path / "lock")])
+        sync_s3.import_main(tmp_path / "lock")
     assert (
         "loading Quack extension" in caplog.text and "missing extension" in caplog.text
     )

@@ -125,8 +125,8 @@ Do not distribute it to dashboard users. For direct internet exposure, configure
 a TLS reverse proxy and an authorization policy first; the supplied service
 intentionally stays on localhost. See [Quack security](https://duckdb.org/docs/current/quack/security).
 
-The `no_data_report` incremental connector is implemented in
-`webapp.data.sync_flights`. See [Windows PostgreSQL ingestion](POSTGRES_SYNC.md)
+The Windows exporter sends PostgreSQL windows to S3. The Linux importer applies
+those batches through local Quack. See [PostgreSQL and S3 ingestion](POSTGRES_SYNC.md)
 for installation, source contracts, a read-only preview, resumable initial catch-up,
 and ten-minute scheduling. It merges reports and checkpoints atomically, refreshes
 `onwing` history, and updates new parameter columns/catalog/view through Quack.

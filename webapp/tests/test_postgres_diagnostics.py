@@ -80,7 +80,7 @@ def test_detail_preserves_unknown_localized_error_and_masks_all_password_sources
     assert "\n" not in result
 
 
-def test_interactive_check_bypasses_file_password_and_quack(
+def test_interactive_check_bypasses_file_password_and_s3(
     tmp_path, monkeypatch, caplog
 ):
     import getpass
@@ -103,13 +103,12 @@ def test_interactive_check_bypasses_file_password_and_quack(
     monkeypatch.setattr(getpass, "getpass", lambda prompt: "typed-secret")
     monkeypatch.setattr(
         sync_flights,
-        "connect_remote",
-        lambda **kw: pytest.fail("Quack must not be opened"),
+        "export_batch",
+        lambda *args, **kw: pytest.fail("S3 must not be opened"),
     )
     caplog.set_level("INFO")
     sync_flights.main(
         ["--check-postgres", "--ask-password", "--lock-file", str(tmp_path / "lock")],
-        connection_context=lambda: pytest.fail("SSH must not be opened"),
     )
     assert calls[0]["password"] == "typed-secret"
     assert "options" not in calls[0]
@@ -256,10 +255,7 @@ def test_normal_run_passes_password_from_file_without_prompt(
 
     monkeypatch.setitem(sys.modules, "psycopg", SimpleNamespace(connect=connect))
     monkeypatch.setattr(getpass, "getpass", lambda *a: pytest.fail("must not prompt"))
-    monkeypatch.setattr(
-        sync_flights, "connect_remote", lambda **kw: nullcontext(object())
-    )
-    monkeypatch.setattr(sync_flights, "sync", lambda *a, **kw: 0)
+    monkeypatch.setattr(sync_flights, "export_batch", lambda *a, **kw: 0)
     caplog.set_level("INFO")
     sync_flights.main(
         ["--dry-run", "--max-windows", "1", "--lock-file", str(tmp_path / "lock")]

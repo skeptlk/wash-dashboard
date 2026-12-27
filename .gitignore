@@ -43,4 +43,5 @@ htmlcov/
 .venv-sync/
 deploy/postgres-sync.local.psd1
 data/postgres-sync.lock
+data/postgres-import.lock
 data/sync-logs/

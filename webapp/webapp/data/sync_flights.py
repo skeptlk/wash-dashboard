@@ -1,9 +1,9 @@
-"""Incremental PostgreSQL → Quack ingestion; one pass per scheduler invocation."""
+"""Incremental PostgreSQL → S3 export; one pass per scheduler invocation."""
 
 from __future__ import annotations
 
 import argparse
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager
 from datetime import datetime, timedelta
 import json
 import logging
@@ -12,7 +12,7 @@ import os
 from pathlib import Path
 import re
 
-from .quack import QuackConnectionError, connect_remote, sql_literal, transaction
+from .quack import sql_literal, transaction
 from .maintenance import UTC_COLUMNS_SQL, from_utc_rows, validate_rows, write_snapshot
 from .postgres_diagnostics import (
     PasswordFileError,
@@ -310,6 +310,9 @@ class QuackSink:
     def atomic(self):
         return transaction(self.db)
 
+    def write_maintenance(self, rows):
+        write_snapshot(self.execute, self.atomic, rows)
+
     def setup(self, *, dry_run=False):
         if not dry_run:
             self.execute("""CREATE TABLE IF NOT EXISTS postgres_sync_state (
@@ -377,6 +380,7 @@ class QuackSink:
         self.prepared.add((family, phase))
 
     def write_window(self, family, aircraft, phase, end, target, records, history):
+        self.ensure_parameters(family, phase)
         with self.atomic():
             # MERGE only source-owned columns. Keep n1_modifier and other extras.
             for offset in range(0, len(records), 250):
@@ -459,11 +463,11 @@ def sync(
     max_windows=None,
     dry_run=False,
 ):
+    sink.setup(dry_run=dry_run)
     maintenance = source.maintenance()
     if not dry_run:
-        write_snapshot(sink.execute, sink.atomic, maintenance)
+        sink.write_maintenance(maintenance)
     LOG.info("Maintenance: %s active marks%s", len(maintenance), " (dry run)" if dry_run else "")
-    sink.setup(dry_run=dry_run)
     windows, total = 0, 0
     for family, aircraft, phase, watermark in source.watermarks():
         if aircraft_ids and aircraft not in aircraft_ids:
@@ -498,8 +502,6 @@ def sync(
             raise SourceDataError(
                 f"Destination is ahead of source for {aircraft} {phase}"
             )
-        if not dry_run:
-            sink.ensure_parameters(family, phase)
         while True:
             end = min(start + timedelta(days=window_days), target)
             LOG.info("Reading %s %s %s [%s, %s]", family, aircraft, phase, start, end)
@@ -522,12 +524,7 @@ def sync(
                 " (dry run)" if dry_run else "",
             )
             if max_windows and windows >= max_windows:
-                LOG.info(
-                    "Window budget reached%s",
-                    " (dry run; nothing saved)"
-                    if dry_run
-                    else "; next invocation resumes from checkpoint",
-                )
+                LOG.info("Window budget reached")
                 return total
             if end == target:
                 break
@@ -635,13 +632,26 @@ def postgres_error_hint(exc):
     ) + suffix
 
 
-def main(argv=None, *, connection_context=nullcontext):
+def export_batch(source, **options):
+    from .sync_s3 import BatchWriter, Store
+
+    batch = BatchWriter(Store.from_env(), dry_run=options["dry_run"])
+    if batch.pending:
+        LOG.info("Awaiting server import of the previous S3 batch")
+        return
+    count = sync(source, batch, **options)
+    if not options["dry_run"]:
+        batch.publish()
+    LOG.info("Processed %s reports (including overlaps)", count)
+
+
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--window-days", type=int, default=7)
     parser.add_argument("--overlap-hours", type=int, default=24)
     parser.add_argument("--max-window-rows", type=int, default=20000)
     parser.add_argument(
-        "--max-windows", type=int, help="Stop cleanly after this many committed windows"
+        "--max-windows", type=int, help="Stop cleanly after this many exported windows"
     )
     parser.add_argument(
         "--aircraft",
@@ -663,7 +673,7 @@ def main(argv=None, *, connection_context=nullcontext):
     parser.add_argument(
         "--check-postgres",
         action="store_true",
-        help="Test only PostgreSQL with SELECT 1; do not connect to Quack or import data",
+        help="Test only PostgreSQL with SELECT 1; skip S3",
     )
     parser.add_argument(
         "--ask-password",
@@ -673,7 +683,7 @@ def main(argv=None, *, connection_context=nullcontext):
     parser.add_argument(
         "--dry-run",
         action="store_true",
-        help="Read and validate source windows without changing DuckDB",
+        help="Read and validate source windows without uploading data",
     )
     args = parser.parse_args(argv)
     if args.ask_password and not args.check_postgres:
@@ -704,16 +714,13 @@ def main(argv=None, *, connection_context=nullcontext):
         format="%(asctime)s %(levelname)s %(message)s",
         handlers=handlers,
     )
-    stage = "startup / SSH tunnel"
+    stage = "startup"
     psycopg = None
     supplied_password = None
     try:
         import psycopg
 
-        with (
-            single_instance(args.lock_file),
-            nullcontext() if args.check_postgres else connection_context(),
-        ):
+        with single_instance(args.lock_file):
             stage = "PostgreSQL connection"
             if args.check_postgres:
                 for note in password_file()[0]:
@@ -752,30 +759,18 @@ def main(argv=None, *, connection_context=nullcontext):
                         cur.fetchone()
                     LOG.info("PostgreSQL check OK; no data imported")
                     return
-                stage = "Quack connection"
-                LOG.info("Connecting to Quack")
-                with connect_remote(read_only=args.dry_run) as target_db:
-                    LOG.info("Quack connected")
-                    stage = "data synchronization"
-                    count = sync(
-                        PostgresSource(source_db, args.max_window_rows),
-                        QuackSink(target_db),
-                        window_days=args.window_days,
-                        overlap_hours=args.overlap_hours,
-                        since=args.since,
-                        aircraft_ids=args.aircraft,
-                        max_windows=args.max_windows,
-                        dry_run=args.dry_run,
-                    )
-                    LOG.info(
-                        "Sync complete: %s reports processed (including overlaps)",
-                        count,
-                    )
+                stage = "S3 export"
+                export_batch(
+                    PostgresSource(source_db, args.max_window_rows),
+                    window_days=args.window_days,
+                    overlap_hours=args.overlap_hours,
+                    since=args.since,
+                    aircraft_ids=args.aircraft,
+                    max_windows=args.max_windows,
+                    dry_run=args.dry_run,
+                )
     except (SourceDataError, PasswordFileError) as exc:
         LOG.error("Sync stopped: %s; checkpoint retained", exc)
-        raise SystemExit(1) from None
-    except QuackConnectionError as exc:
-        LOG.error("%s; checkpoint retained", exc)
         raise SystemExit(1) from None
     except Exception as exc:
         # Driver exceptions may contain connection strings/passwords or SQL data.
@@ -793,7 +788,7 @@ def main(argv=None, *, connection_context=nullcontext):
                 )
         else:
             LOG.error(
-                "Sync failed during %s (%s); checkpoint retained. Check connections, source schema, onwing overlaps and window size.",
+                "Sync failed during %s (%s); checkpoint retained. Check PostgreSQL, S3 configuration and permissions.",
                 stage,
                 type(exc).__name__,
             )
