@@ -120,11 +120,34 @@ def sql_literal(value: str) -> str:
     return "'" + value.replace("'", "''") + "'"
 
 
-def connect_remote(*, read_only: bool = True) -> duckdb.DuckDBPyConnection:
+class _Reader:
+    """Guard against accidental DML. The shared token still grants SQL access."""
+
+    def __init__(self, db):
+        self._db = db
+
+    def execute(self, sql):
+        statements = self._db.extract_statements(sql)
+        if len(statements) != 1 or statements[0].type != duckdb.StatementType.SELECT:
+            raise duckdb.Error("Expected a single SELECT on a reader")
+        # Filter and aggregate views on the server before transferring results.
+        return self._db.execute("FROM flights.query(?)", [sql])
+
+    def close(self):
+        self._db.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        self.close()
+
+
+def connect_remote(*, read_only: bool = True) -> duckdb.DuckDBPyConnection | _Reader:
     """Connect to the service; never fall back to the local database on failure.
 
-    READ_ONLY prevents accidental client writes. The token still grants trusted
-    SQL access to the server; it is not a separate read-only security role.
+    Quack 2 does not support READ_ONLY. Readers check the statement type locally.
+    The token still grants trusted SQL access to the server.
     """
     uri = os.environ.get("FLIGHT_QUACK_URL", DEFAULT_URI)
     if not uri.startswith("quack:"):
@@ -146,14 +169,14 @@ def connect_remote(*, read_only: bool = True) -> duckdb.DuckDBPyConnection:
         LOG.info("Quack: loading extension")
         db.execute("LOAD quack")
         options = f"TYPE quack, TOKEN {sql_literal(credential)}"
-        if read_only:
-            options += ", READ_ONLY"
+        if uri.split(":")[1] in ("127.0.0.1", "localhost"):
+            options += ", DISABLE_SSL true"
         stage = "attaching remote Quack catalog"
         LOG.info("Quack: attaching remote catalog")
         db.execute(f"ATTACH {sql_literal(uri)} AS flights ({options})")
         stage = "selecting remote Quack catalog"
         db.execute("USE flights")
-        return db
+        return _Reader(db) if read_only else db
     except Exception as exc:
         if db is not None:
             try:
@@ -168,21 +191,23 @@ def connect_remote(*, read_only: bool = True) -> duckdb.DuckDBPyConnection:
         ) from None
 
 
+def execute_remote(db, sql):
+    """Run SQL on the server in the current transaction, including uncommitted reads."""
+    return db.execute(
+        "FROM quack_query_by_name('flights', ?, use_transaction := true)", [sql]
+    )
+
+
 @contextmanager
 def transaction(db: duckdb.DuckDBPyConnection):
-    """Start the transaction on the server, not on the client's memory database.
-
-    In Quack 1.5.6 a plain client BEGIN does not isolate remote INSERTs. Sending
-    transaction commands through the attached catalog keeps batches atomic.
-    Use for DML batches; execute schema changes separately before the batch.
-    """
-    db.execute("FROM flights.query('BEGIN')")
+    """Group native writes and execute_remote calls. flights.query bypasses BEGIN."""
+    db.execute("BEGIN")
     try:
         yield db
-        db.execute("FROM flights.query('COMMIT')")
+        db.execute("COMMIT")
     except BaseException:
         try:
-            db.execute("FROM flights.query('ROLLBACK')")
+            db.execute("ROLLBACK")
         except duckdb.Error:
             pass  # Preserve the original failure, including a lost connection.
         raise
@@ -196,6 +221,7 @@ def main() -> None:
     args = parser.parse_args()
     if args.action == "install":
         with duckdb.connect(config=extension_config()) as db:
+            db.execute("INSTALL httpfs")
             db.execute("INSTALL quack")
             db.execute("LOAD quack")
         print(f"Quack extension installed for DuckDB {duckdb.__version__}")

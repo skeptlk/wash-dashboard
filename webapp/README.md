@@ -178,13 +178,14 @@ imports leave the previous file intact. Stop the dashboard and Quack before repl
 it. Database files are ignored by Git and must be migrated or copied separately
 when deploying. Connection failures are surfaced on Constructor.
 
-Constructor leases exclusive read-only connections from a bounded pool (up to
+Constructor leases exclusive reader connections from a bounded pool (up to
 four per dashboard process). Complete SQL queries execute on the Quack server,
 so views do not transfer unfiltered report tables to the dashboard. It has no file or
 Parquet fallback if the service is unavailable. External trusted clients can
 insert data through the same service. The deployment guide includes an SSH
 tunnel, client examples and the `transaction(db)` helper required for remote
-batch atomicity in Quack 1.5.6.
+batch atomicity in Quack 2.0.1. Use `execute_remote(db, sql)` for server-side
+queries that must participate in the batch.
 
 The planned incremental connector is a separate step: it will use
 `ecmapp.no_data_report`, pivot the upstream reports, resolve engine IDs and insert

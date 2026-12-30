@@ -1,4 +1,4 @@
-duckdb==1.5.6
+duckdb==2.0.1
 psycopg[binary]==3.2.10
 pyarrow==25.0.1
 boto3==1.43.56

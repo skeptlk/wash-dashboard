@@ -12,7 +12,7 @@ import os
 from pathlib import Path
 import re
 
-from .quack import sql_literal, transaction
+from .quack import sql_literal, execute_remote, transaction
 from .maintenance import UTC_COLUMNS_SQL, from_utc_rows, validate_rows, write_snapshot
 from .postgres_diagnostics import (
     PasswordFileError,
@@ -305,7 +305,7 @@ class QuackSink:
 
     def execute(self, sql):
         # Execute filters, joins and writes on the server, including remote views.
-        return self.db.execute("FROM flights.query(?)", [sql])
+        return execute_remote(self.db, sql)
 
     def atomic(self):
         return transaction(self.db)

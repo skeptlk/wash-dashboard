@@ -7,7 +7,7 @@ import argparse
 import csv
 from pathlib import Path
 
-from .quack import connect_remote, sql_literal, transaction
+from .quack import connect_remote, sql_literal, execute_remote, transaction
 
 AIRCRAFT_COLUMNS = ("aircraft_id", "aircraft_family", "aircraft_type")
 CREATE_AIRCRAFT_SQL = """CREATE TABLE IF NOT EXISTS aircraft (
@@ -52,11 +52,11 @@ def import_aircraft(path: Path) -> int:
     rows = read_aircraft_csv(path)
     with connect_remote(read_only=False) as db:
         # Quack schema changes must precede the server-side DML transaction.
-        db.execute("FROM flights.query(?)", [CREATE_AIRCRAFT_SQL])
+        execute_remote(db, CREATE_AIRCRAFT_SQL)
         with transaction(db):
-            db.execute("FROM flights.query(?)", [aircraft_upsert_sql(rows)])
-            stored = db.execute(
-                "FROM flights.query('SELECT aircraft_id, aircraft_family, aircraft_type FROM aircraft')"
+            execute_remote(db, aircraft_upsert_sql(rows))
+            stored = execute_remote(
+                db, "SELECT aircraft_id, aircraft_family, aircraft_type FROM aircraft"
             ).fetchall()
             if not set(rows).issubset(set(stored)):
                 raise ValueError("Aircraft import verification failed")

@@ -4,7 +4,7 @@ import argparse
 from pathlib import Path
 
 from .maintenance import UTC_COLUMNS_SQL, from_utc_rows, read_csv, write_snapshot
-from .quack import connect_remote, transaction
+from .quack import connect_remote, execute_remote, transaction
 
 
 def import_maintenance(path: Path):
@@ -12,7 +12,7 @@ def import_maintenance(path: Path):
     with connect_remote(read_only=False) as db:
 
         def execute(sql):
-            return db.execute("FROM flights.query(?)", [sql])
+            return execute_remote(db, sql)
 
         # A dated CSV seeds/updates supplied IDs without deleting newer records.
         write_snapshot(execute, lambda: transaction(db), rows, reconcile=False)

@@ -38,16 +38,6 @@ def quote_identifier(name: str) -> str:
     return '"' + name.replace('"', '""') + '"'
 
 
-class _RemoteReader:
-    def __init__(self, db):
-        self.db = db
-
-    def execute(self, sql):
-        # Querying a remote view directly can pull the entire table to the
-        # client before filtering. Execute the complete SQL on the server.
-        return self.db.execute("FROM flights.query(?)", [sql])
-
-
 @contextmanager
 def connect(path: Path | None = None):
     # An explicit path is reserved for offline tools/tests. Remote failures must
@@ -55,7 +45,7 @@ def connect(path: Path | None = None):
     mode = os.environ.get("FLIGHT_DATABASE_MODE", "quack")
     if path is None and mode == "quack":
         with read_pool.connection() as db:
-            yield _RemoteReader(db)
+            yield db
         return
     if path is None and mode != "file":
         raise ValueError("FLIGHT_DATABASE_MODE must be quack or file.")

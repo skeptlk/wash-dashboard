@@ -5,7 +5,7 @@ Constructor uses authenticated Quack connections. External Python clients use th
 same service through an SSH tunnel. Existing Parquet-backed dashboard pages are
 unchanged.
 
-DuckDB is pinned to 1.5.6. Quack is an official beta extension; install it for that
+DuckDB is pinned to 2.0.1. Quack is an official beta extension; install it for that
 version on both client and server. See the [protocol documentation](https://duckdb.org/docs/current/quack/overview).
 
 ## Deploy on compute-vm-2
@@ -72,8 +72,7 @@ The first service start upgrades two compatibility details without rebuilding
 reports: it removes the `import_sources.imported_at` function default (new imports
 supply that value explicitly), and creates `constructor_reports`, a view exposing
 DuckDB's implicit row order for smoothing. Existing report values and import times
-are preserved. Quack 1.5.6 cannot attach catalogs with function-valued defaults;
-avoid adding such defaults while using this version.
+are preserved. The default removal is retained for databases from Quack 1.5.6.
 
 ## External Python connection
 
@@ -113,14 +112,28 @@ def insert_reports(rows):
         )
 ```
 
-Use `transaction(db)` for write batches: in Quack 1.5.6 a plain client `BEGIN`
-does not isolate remote inserts. The helper sends BEGIN/COMMIT/ROLLBACK through
-the attached server catalog; concurrent readers see only committed rows.
-Run schema changes separately before the batch: native remote DDL inside this
-explicit transaction can fail with a nested-transaction error in Quack 1.5.6.
+Use `transaction(db)` for write batches. For server-side SQL inside the batch,
+call `execute_remote(db, sql)` from `webapp.data.quack` to participate in the
+same transaction as native writes. Plain `flights.query()` bypasses the client
+transaction in Quack 2.0.1. Run schema changes before the batch.
 
-The shared token grants trusted SQL access; the client's `READ_ONLY` attachment
-is protection against accidental writes, not a separate server authorization role.
+Quack 2 uses TLS by default. This service serves HTTP only on loopback.
+The Python helper sets `DISABLE_SSL true` only for localhost or 127.0.0.1,
+including SSH tunnels. For DBeaver use DuckDB JDBC 2.0.1.0, path `:memory:`
+and a TLS reverse proxy with IP restrictions. Substitute the host and token
+privately and avoid saving credentials in SQL history.
+
+```sql
+INSTALL httpfs;
+INSTALL quack;
+LOAD quack;
+ATTACH 'quack:your-host:443' AS flights (TYPE quack, TOKEN 'your-token');
+SELECT count(*) FROM flights.main.reports;
+```
+
+Quack 2 does not support the `READ_ONLY` or `SSL` attach options. The Python
+reader checks for a single SELECT locally to reduce accidental writes.
+The shared token grants trusted SQL access including writes.
 Do not distribute it to dashboard users. For direct internet exposure, configure
 a TLS reverse proxy and an authorization policy first; the supplied service
 intentionally stays on localhost. See [Quack security](https://duckdb.org/docs/current/quack/security).

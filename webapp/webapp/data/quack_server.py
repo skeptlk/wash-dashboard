@@ -44,7 +44,7 @@ def serve(stop: threading.Event) -> None:
         """)
         # Keep localhost-only defaults; external clients use an SSH tunnel or
         # a TLS reverse proxy. Do not log the returned row (it contains the token).
-        db.execute("CALL quack_serve(?, token := ?)", [uri, credential]).fetchall()
+        db.execute("CALL quack_serve(?, token := ?, disable_ssl := true)", [uri, credential]).fetchall()
         logger.info("Flight database ready at %s", uri)
         try:
             stop.wait()
