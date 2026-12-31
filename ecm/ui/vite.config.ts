@@ -1,9 +1,17 @@
+import tailwindcss from '@tailwindcss/vite';
 import { defineConfig } from 'vitest/config';
 import adapter from '@sveltejs/adapter-auto';
 import { sveltekit } from '@sveltejs/kit/vite';
 
 export default defineConfig({
+	server: { proxy: { '/api': 'http://127.0.0.1:3031' } },
+	// Bits UI checks CalendarDate with instanceof. Keep a single copy in development.
+	optimizeDeps: {
+		include: ['@internationalized/date', 'bits-ui']
+	},
+	resolve: { dedupe: ['@internationalized/date'] },
 	plugins: [
+		tailwindcss(),
 		sveltekit({
 			compilerOptions: {
 				// Force runes mode for the project, except for libraries. Can be removed in svelte 6.

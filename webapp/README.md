@@ -142,6 +142,8 @@ The database contains:
   `PYTHONPATH=webapp` from the repository root and the Quack connection environment.
   The existing PostgreSQL sync then reconciles corrections and deletions.
 - `report_parameters`: numeric measurement columns available per type and phase.
+- `parameter_descriptions` stores the optional description for each uppercase
+  parameter code. See the [ECM dictionary import](../ecm/README.md#trends).
 - `import_sources`: source URLs, imported row counts and import timestamps.
 - `constructor_reports`: view installed by the Quack service to retain source
   row ordering for duplicate timestamps without changing the report columns.

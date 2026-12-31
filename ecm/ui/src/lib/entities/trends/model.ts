@@ -11,7 +11,7 @@ export type Engine = {
 
 export type Catalog = {
 	engines: Engine[];
-	parameters: { family: string; id: string }[];
+	parameters: { family: string; id: string; description: string | null }[];
 };
 
 export type Series = { engine: string; parameter: string; times: number[]; readings: number[] };
@@ -42,6 +42,12 @@ export function periodFor(key: string, [first, last]: Period): Period {
 	return [Math.max(first, start / (day * 1000)), last];
 }
 
+export function zoomPeriod(period: Period, from: number, to: number): Period {
+	const start = Math.max(period[0], Math.floor(from / day));
+	const end = Math.min(period[1], Math.floor(to / day));
+	return start <= end ? [start, end] : period;
+}
+
 export function smooth(values: number[], window: number) {
 	let sum = 0;
 	return values.map((value, i) => {
@@ -49,18 +55,6 @@ export function smooth(values: number[], window: number) {
 		if (i >= window) sum -= values[i - window];
 		return sum / Math.min(i + 1, window);
 	});
-}
-
-const descriptions: Record<string, string> = {
-	EGTHDM: 'EGT MARGIN WITH ADJUSTMENT',
-	DEGT: 'EGT DEVIATION',
-	GWFM: 'FUEL FLOW MARGIN'
-};
-
-export function label(id: string, withPhase = false) {
-	const [code, phase] = id.split('@');
-	const suffix = descriptions[code];
-	return (withPhase ? code + ' ' + phase : code) + (suffix ? (withPhase ? ' - ' : ' ') + suffix : '');
 }
 
 export const colors = (dark: boolean) =>

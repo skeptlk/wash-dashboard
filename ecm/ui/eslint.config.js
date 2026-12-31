@@ -34,8 +34,18 @@ export default defineConfig(
 		}
 	},
 	{
-		// Override or add rule settings here, such as:
-		// 'svelte/button-has-type': 'error'
-		rules: {}
+		// ESLint loses Svelte types in these generated components. svelte-check still checks them.
+		files: [
+			'src/lib/shared/ui/input/input.svelte',
+			'src/lib/shared/ui/input-group/input-group-{button,input,textarea}.svelte',
+			'src/lib/shared/ui/range-calendar/range-calendar.svelte',
+			'src/lib/shared/ui/range-calendar/range-calendar-{caption,month-select,year-select,next-button,prev-button}.svelte',
+			'src/lib/shared/ui/toggle-group/*.svelte'
+		],
+		extends: [ts.configs.disableTypeChecked]
+	},
+	{
+		files: ['src/lib/shared/ui/button/button.svelte'],
+		rules: { 'svelte/no-navigation-without-resolve': 'off' }
 	}
 );

@@ -5,13 +5,21 @@
 	import { Label } from '#lib/shared/ui/label/index.js';
 	import * as Popover from '#lib/shared/ui/popover/index.js';
 
-	type Item = { id: string; text: string; tail?: string; pos?: number; group?: string };
+	type Item = {
+		id: string;
+		text: string;
+		description?: string | null;
+		tail?: string;
+		pos?: number;
+		group?: string;
+	};
 	let {
 		title,
 		value,
 		items,
 		selected,
 		onchange,
+		large = false,
 		limit
 	}: {
 		title: string;
@@ -19,6 +27,7 @@
 		items: Item[];
 		selected: string[];
 		onchange: (ids: string[]) => void;
+		large?: boolean;
 		limit: number;
 	} = $props();
 
@@ -50,25 +59,33 @@
 		<Popover.Content
 			align="start"
 			collisionPadding={10}
-			class="w-(--bits-popover-anchor-width) min-w-72 max-w-[calc(100vw-20px)] p-0"
+			class={large
+				? 'w-max min-w-(--bits-popover-anchor-width) max-w-[calc(100vw-20px)] p-0'
+				: 'w-(--bits-popover-anchor-width) min-w-72 max-w-[calc(100vw-20px)] p-0'}
 			aria-label={title}
 		>
 			<Command.Root label={title}>
 				<Command.Input aria-label={'Поиск ' + title} placeholder="Поиск..." />
-				<Command.List>
+				<Command.List
+					class={large
+						? 'max-h-[min(32rem,calc(var(--bits-popover-content-available-height)-5rem))]'
+						: undefined}
+				>
 					<Command.Empty>Нет совпадений</Command.Empty>
 					{#each groups as group (group)}
 						<Command.Group heading={group}>
 							{#each items.filter((item) => item.group === group) as item (item.id)}
 								<Command.Item
 									value={item.id}
-									keywords={[item.text, item.tail ?? '', group ?? '']}
+									keywords={[item.text, item.description ?? item.tail ?? '', group ?? '']}
 									data-checked={selected.includes(item.id)}
 									disabled={atLimit && !selected.includes(item.id)}
 									onSelect={() => toggle(item.id)}
 								>
 									{item.text}
-									{#if item.tail}
+									{#if item.description}
+										<span class="text-muted-foreground text-xs">{item.description}</span>
+									{:else if item.tail}
 										<span class="text-muted-foreground">{item.tail} / pos. {item.pos}</span>
 									{/if}
 								</Command.Item>

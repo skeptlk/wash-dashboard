@@ -17,8 +17,11 @@ WITH latest AS (
            coalesce(removed >= installed AND removed::DATE >= last_day, false) AS removed
     FROM latest LEFT JOIN aircraft USING (aircraft_id) LEFT JOIN history USING (id)
 ), parameters AS (
-    SELECT DISTINCT aircraft_type AS family, upper(column_name) || '@' || upper(flight_phase) AS id
-    FROM report_parameters WHERE NOT starts_with(lower(column_name), 'pip_')
+    SELECT DISTINCT aircraft_type AS family, upper(column_name) || '@' || upper(flight_phase) AS id,
+           d.description
+    FROM report_parameters p
+    LEFT JOIN parameter_descriptions d ON d.code = upper(p.column_name)
+    WHERE NOT starts_with(lower(column_name), 'pip_')
 )
 SELECT to_json({
     engines: (SELECT list(e ORDER BY model, aircraft_id, pos, id) FROM engines e),

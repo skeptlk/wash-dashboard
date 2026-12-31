@@ -1,12 +1,14 @@
 <script lang="ts">
 	import uPlot from 'uplot';
 	import 'uplot/dist/uPlot.min.css';
-	import { colors, day, label, smooth, type Period, type Trends } from '#lib/entities/trends/model.js';
+	import { colors, day, smooth, zoomPeriod, type Period, type Trends } from '#lib/entities/trends/model.js';
 
 	let {
 		data,
 		engines,
 		parameter,
+		description,
+		bounds,
 		period = $bindable(),
 		windowSize,
 		maintenance,
@@ -15,11 +17,14 @@
 		data: Trends;
 		engines: string[];
 		parameter: string;
+		description?: string | null;
+		bounds: Period;
 		period: Period;
 		windowSize: number;
 		maintenance: boolean;
 		dark: boolean;
 	} = $props();
+	const title = $derived(parameter.replace('@', ' ') + (description ? ' - ' + description : ''));
 	const rows = $derived(
 		engines.map((id) => data.series.find((s) => s.engine === id && s.parameter === parameter))
 	);
@@ -108,6 +113,12 @@
 				],
 				cursor: {
 					drag: { x: true, y: false, setScale: false },
+					bind: {
+						dblclick: () => () => {
+							period = [...bounds];
+							return null;
+						}
+					},
 					sync: { key: 'trends' },
 					y: false,
 					points: { show: false }
@@ -117,10 +128,7 @@
 						(u) => {
 							const { left, width } = u.select;
 							if (width > 4) {
-								period = [
-									Math.max(period[0], Math.floor(u.posToVal(left, 'x') / day)),
-									Math.min(period[1], Math.floor(u.posToVal(left + width, 'x') / day))
-								];
+								period = zoomPeriod(period, u.posToVal(left, 'x'), u.posToVal(left + width, 'x'));
 							}
 							u.setSelect({ left: 0, top: 0, width: 0, height: 0 }, false);
 						}
@@ -161,13 +169,13 @@
 	});
 </script>
 
-<section aria-label={label(parameter, true)}>
+<section aria-label={title}>
 	<div class="caption">
-		<span>{label(parameter, true)}</span>
+		<span>{title}</span>
 		{#if hover}<output>{hover}</output>{/if}
 	</div>
 	<div class="chart" bind:this={container} bind:clientWidth={width} bind:clientHeight={height}>
-		{#if empty}<p>Нет измерений за этот период</p>{/if}
+		{#if empty}<p>Нет данных за этот период</p>{/if}
 		<div class="markers">
 			{#each markers as e, i (i)}
 				<span

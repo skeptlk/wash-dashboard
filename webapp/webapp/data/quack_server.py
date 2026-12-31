@@ -11,6 +11,7 @@ import duckdb
 
 from .flight_db import database_path
 from .import_aircraft import CREATE_AIRCRAFT_SQL
+from .import_parameter_descriptions import CREATE_SQL as CREATE_PARAMETER_DESCRIPTIONS_SQL
 from .maintenance import CREATE_SQL as CREATE_MAINTENANCE_SQL
 from .quack import DEFAULT_URI, extension_config, token
 
@@ -31,6 +32,7 @@ def serve(stop: threading.Event) -> None:
         for table in ("reports", "onwing", "report_parameters", "import_sources"):
             db.execute(f"SELECT * FROM {table} LIMIT 0")
         db.execute(CREATE_AIRCRAFT_SQL)
+        db.execute(CREATE_PARAMETER_DESCRIPTIONS_SQL)
         db.execute(CREATE_MAINTENANCE_SQL)
         # Quack 1.5.6 cannot ATTACH a catalog containing a function-valued
         # column default (e.g. current_timestamp). Existing timestamps survive;

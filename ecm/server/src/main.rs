@@ -94,6 +94,7 @@ struct Engine {
 struct Parameter {
     family: String,
     id: String,
+    description: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -222,6 +223,33 @@ async fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn catalog_keeps_parameters_without_a_description() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch("
+            CREATE TABLE reports AS SELECT 'A320' aircraft_type, '42' engine_id,
+                '123' aircraft_id, 1 engine_position, TIMESTAMP '2026-03-01' flight_datetime;
+            CREATE TABLE aircraft (aircraft_id VARCHAR, aircraft_type VARCHAR);
+            CREATE TABLE onwing (engine_id VARCHAR, install_datetime TIMESTAMP,
+                removal_datetime TIMESTAMP, deletion_flag VARCHAR);
+            CREATE TABLE report_parameters AS FROM (VALUES
+                ('A320', 'CRUISE', 'brat'), ('A320', 'TAKEOFF', 'brat'),
+                ('A320', 'TAKEOFF', 'other'), ('A320', 'TAKEOFF', 'pip_hidden')
+            ) p(aircraft_type, flight_phase, column_name);
+            CREATE TABLE parameter_descriptions AS SELECT 'BRAT' AS code, 'BLEED RATIO' AS description;
+        ").unwrap();
+        let json: String = db
+            .query_row(include_str!("catalog.sql"), [], |row| row.get(0))
+            .unwrap();
+        let catalog: Catalog = serde_json::from_str(&json).unwrap();
+        let params = &catalog.parameters;
+        assert_eq!(params.len(), 3);
+        assert_eq!(params[0].description.as_deref(), Some("BLEED RATIO"));
+        assert_eq!(params[1].description, params[0].description);
+        assert_eq!(params[2].id, "OTHER@TAKEOFF");
+        assert_eq!(params[2].description, None);
+    }
 
     #[test]
     fn only_selected_non_null_readings_in_time_order() {

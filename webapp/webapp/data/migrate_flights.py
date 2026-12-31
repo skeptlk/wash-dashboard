@@ -19,6 +19,7 @@ from pandas.api.types import is_numeric_dtype
 
 from .flight_db import META_COLUMNS, database_path
 from .import_aircraft import CREATE_AIRCRAFT_SQL
+from .import_parameter_descriptions import CREATE_SQL as CREATE_PARAMETER_DESCRIPTIONS_SQL
 from .maintenance import CREATE_SQL as CREATE_MAINTENANCE_SQL
 from .registry import AIRCRAFT_DATA_REGISTRY
 
@@ -66,6 +67,7 @@ def migrate(
         counts = []
         with duckdb.connect(str(staging)) as db:
             db.execute(CREATE_AIRCRAFT_SQL)
+            db.execute(CREATE_PARAMETER_DESCRIPTIONS_SQL)
             db.execute(CREATE_MAINTENANCE_SQL)
             db.execute(
                 "CREATE TABLE report_parameters (aircraft_type VARCHAR, flight_phase VARCHAR, column_name VARCHAR)"

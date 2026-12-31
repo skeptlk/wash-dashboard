@@ -976,6 +976,25 @@ def test_time_ticks_include_last_reading_and_follow_zoom():
     assert pd.Timestamp(fig.layout.xaxis.tickvals[-1]) == pd.Timestamp("2024-01-01")
 
 
+def test_quack_parameter_descriptions(tmp_path, quack_database):
+    from webapp.data.import_parameter_descriptions import import_descriptions
+    from webapp.data.quack import connect_remote
+
+    source = tmp_path / "parameter_list.csv"
+    header = "parameter_name,param_description\n"
+    source.write_text(header + "egthdm,EGT MARGIN\nOTHER,UNKNOWN\n")
+    assert import_descriptions(source) == 1
+    source.write_text(header + "EGTHDM,ENGINE'S MARGIN\n")
+    assert import_descriptions(source) == 1
+    source.write_text(header + "egthdm,FIRST\nEGTHDM,SECOND\n")
+    with pytest.raises(ValueError, match="Conflicting"):
+        import_descriptions(source)
+    with connect_remote() as db:
+        assert db.execute("SELECT * FROM parameter_descriptions").fetchall() == [
+            ("EGTHDM", "ENGINE'S MARGIN")
+        ]
+
+
 def test_quack_aircraft_import(tmp_path, quack_database):
     from webapp.data.import_aircraft import import_aircraft
     from webapp.data.quack import connect_remote
