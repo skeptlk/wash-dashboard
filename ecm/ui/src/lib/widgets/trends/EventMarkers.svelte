@@ -1,6 +1,7 @@
 <script lang="ts">
 	import * as Popover from '#lib/shared/ui/popover/index.js';
-	import { eventLabel, type markerGroups } from '#lib/entities/trends/model.js';
+	import { ataGroup } from '#lib/entities/trends/ata.js';
+	import { eventLabel, type markerGroups, type TrendEvent } from '#lib/entities/trends/model.js';
 
 	let { markers, ataRows, engines, palette, timestamp, min, max, plotWidth }: {
 		markers: ReturnType<typeof markerGroups>;
@@ -14,8 +15,23 @@
 	} = $props();
 
 	const faded = 'opacity-70 group-hover:opacity-100 group-focus-visible:opacity-100';
-	const maintenanceColor = 'text-green-700 dark:text-green-400';
 	const moveColor = 'text-neutral-700 dark:text-neutral-300';
+
+	function markerColor(event: TrendEvent) {
+		return event.kind === 'maintenance' ? ataGroup(event.details).color : moveColor;
+	}
+
+	// One line per group and timestamp. Center simultaneous groups on their shared time.
+	function lines(events: TrendEvent[]) {
+		const times: { time: number; colors: string[] }[] = [];
+		for (const event of events) {
+			const last = times.at(-1);
+			const color = markerColor(event);
+			if (last?.time !== event.time) times.push({ time: event.time, colors: [color] });
+			else if (!last.colors.includes(color)) last.colors.push(color);
+		}
+		return times;
+	}
 </script>
 
 {#each [...markers.onwing, ...markers.maintenance] as group (group)}
@@ -32,7 +48,7 @@
 		>
 			{#if ata}
 				{#each group.labels.slice(0, 3) as e (e)}
-					<span class={maintenanceColor}>{eventLabel(e)}</span>
+					<span class={markerColor(e)}>{eventLabel(e)}</span>
 				{/each}
 				{#if group.labels.length > 3}<span>+{group.labels.length - 3}</span>{/if}
 			{:else}
@@ -43,16 +59,16 @@
 					<span class={moveColor}>{eventLabel(event)}</span>
 				</span>
 			{/if}
-			{#each group.events as e, i (i)}
-				{#if !i || group.events[i - 1].time !== e.time}
+			{#each lines(group.events) as line (line.time)}
+				{#each line.colors as color, i (color)}
 					<span
-						class="absolute top-full -z-10 w-1.5 -translate-x-1/2 before:absolute before:inset-y-0 before:left-1/2 before:border-l before:border-dashed before:border-current group-hover:before:border-solid {ata ? maintenanceColor : moveColor} {ata ? '' : faded}"
+						class="absolute top-full -z-10 w-1.5 -translate-x-1/2 before:absolute before:inset-y-0 before:left-1/2 before:border-l before:border-dashed before:border-current group-hover:before:border-solid {color} {ata ? '' : faded}"
 						data-line={ata ? 'ata' : group.clamped ? 'edge' : 'move'}
 						style:--tick-height={markers.rowHeight - 7 + 'px'}
 						style:height={'calc(100cqh + ' + offset + 'px)'}
-						style:left={((e.time - min) / (max - min)) * plotWidth - group.left + 'px'}
+						style:left={((line.time - min) / (max - min)) * plotWidth - group.left + (2 * i - line.colors.length + 1) + 'px'}
 					></span>
-				{/if}
+				{/each}
 			{/each}
 		</Popover.Trigger>
 		<Popover.Content
@@ -66,9 +82,12 @@
 					<div class="flex items-center gap-1.5 font-medium">
 						<span class="size-2 rounded-full" style:background={palette[engines.indexOf(e.engine)]}></span>
 						Двигатель {e.engine}
-						{#if e.kind === 'maintenance' && e.ata}<span class="ml-auto">ATA {e.ata}</span>{/if}
+						{#if e.kind === 'maintenance' && e.ata}<span class="ml-auto {markerColor(e)}">ATA {e.ata}</span>{/if}
 					</div>
-					{#if e.kind !== 'maintenance'}
+					{#if e.kind === 'maintenance'}
+						<div>{e.details?.description ?? 'Без расшифровки'}</div>
+						<div class={markerColor(e)}>{ataGroup(e.details).name}</div>
+					{:else}
 						<div class={moveColor}>
 							{eventLabel(e)}{#if e.pos}, поз. {e.pos}{/if}
 						</div>

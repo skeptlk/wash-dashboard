@@ -25,5 +25,8 @@ WITH latest AS (
 )
 SELECT to_json({
     engines: (SELECT list(e ORDER BY model, aircraft_id, pos, id) FROM engines e),
-    parameters: (SELECT list(p ORDER BY family, id) FROM parameters p)
+    parameters: (SELECT list(p ORDER BY family, id) FROM parameters p),
+    ata_codes: (SELECT coalesce(list({code: ata_code, description: description, group_name: group_name}
+                                    ORDER BY ata_code), [])
+                FROM ata_codes WHERE operator = 'S7')
 })::VARCHAR

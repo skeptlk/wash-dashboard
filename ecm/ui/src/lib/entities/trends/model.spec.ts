@@ -1,5 +1,36 @@
 import { expect, it } from 'vitest';
-import { day, eventLabel, markerGroups, parsePeriod, periodFor, smooth, toDay, zoomPeriod, type Period } from './model';
+import { ataOptions } from './ata';
+import { day, eventLabel, filterEvents, markerGroups, parsePeriod, periodFor, smooth, toDay, zoomPeriod, type Period } from './model';
+
+it('filters maintenance before grouping nearby markers and leaves cached events intact', () => {
+	const base = { time: 5, engine: '42', reason: null };
+	const move = { ...base, kind: 'installed' as const, registration: 'RA-73418', pos: 1 };
+	const record = (ata: string | null) => ({ ...base, kind: 'maintenance' as const, ata });
+	const events = [move, record('330'), record('243'), record('450'), record(null), record('153')];
+	const wash = { code: '330', description: 'Water wash', group_name: 'Промывки' };
+	const vbv = { code: '243', description: 'Re-greasing', group_name: 'VBV и VSV' };
+	const fuel = { code: '153', description: 'HMU', group_name: 'Топливная система' };
+	const codes = new Map([[wash.code, wash], [vbv.code, vbv], [fuel.code, fuel]]);
+	const filtered = filterEvents(events, codes, ['Engine Wash']);
+	expect(filtered).toEqual([move, { ...record('330'), details: wash }]);
+	expect(markerGroups(filtered, 0, 10, 300).maintenance[0].labels.map(eventLabel)).toEqual(['330']);
+	expect(filterEvents(events, codes, ['Other'])).toEqual([move, record('450'), record(null), { ...record('153'), details: fuel }]);
+	expect(filterEvents(events, codes, ['VBV and VSV', 'Engine Wash']).map(eventLabel))
+		.toEqual(['Installed on RA-73418', '330', '243']);
+	expect(filterEvents(events, codes, null)).toHaveLength(6);
+	expect(events[1]).not.toHaveProperty('details');
+});
+
+it('lists seven distinct marker colors and compacts only consecutive code runs', () => {
+	const options = ataOptions(['245', '241', '244', '243', '242', '121', '120'].map((code) => ({
+		code, group_name: 'VBV и VSV', description: ''
+	})));
+	expect(options.map((option) => option.name)).toEqual([
+		'Engine Wash', 'Fan', 'APU', 'Group Requests', 'VBV and VSV', 'EGT and ITT', 'Other'
+	]);
+	expect(new Set(options.map((option) => option.color)).size).toBe(7);
+	expect(options[4].subtitle).toBe('120, 121, 241–245');
+});
 
 it('accepts inclusive typed dates and rejects invalid, reversed or unavailable ranges', () => {
 	const bounds: Period = [toDay('2024-02-29'), toDay('2024-03-31')];

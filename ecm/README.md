@@ -73,7 +73,20 @@ stores `param_description` once per code. The same description applies across
 families and phases. Codes without a match remain available. Reload the page
 after updating the dictionary.
 
-- `GET /api/catalog` refreshes the available engines and parameters. Aircraft
+Import the S7 `AtaCodeColorOperator` export before starting the API on a new
+database. Run the same command to refresh the dictionary.
+
+```sh
+PYTHONPATH=webapp .venv/bin/python -m webapp.data.import_ata_codes /path/to/AtaCodeColorOperator.csv
+```
+
+The importer upserts descriptions and colors in `ata_codes`, keyed by operator
+and code. The [group mapping](../webapp/webapp/data/import_ata_codes.py) is
+specific to S7 and maintained separately from the CSV. Assign new codes to a
+group there before importing. The maintenance snapshot is unchanged.
+
+- `GET /api/catalog` refreshes the available engines, parameters and S7 ATA
+  descriptions and groups. Aircraft
   model and registration refer to the latest report for each engine. Registrations
   come from the shared [registry](../webapp/webapp/data/aircraft_registry.json).
 - `POST /api/trends` accepts `family`, up to 6 `engines`, up to 8 `parameters`
@@ -81,6 +94,12 @@ after updating the dictionary.
   smoothing `window` (1 to 1000), `events` (include maintenance) and `onwing`
   (include removals and installations). With either flag set, an empty
   parameter list requests only the corresponding events.
+- Enable maintenance markers in trend settings to choose among seven color-coded
+  groups. Engine Wash, Fan, APU, Group Requests, VBV and VSV, and EGT and ITT
+  have individual filters. Other includes the remaining categories and unknown
+  or missing codes. All groups start selected. The client filters cached events
+  before grouping nearby markers. Hover a marker for its description, group
+  and recorded reason.
 - The UI always shows engine removal and installation markers.
   These dates come from non-deleted onwing records. The markers use the
   registration and engine position at the event, independent of flight dates.

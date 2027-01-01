@@ -13,6 +13,8 @@
 	import { TrendCache, type Selection } from '#lib/entities/trends/cache.js';
 	import {
 		colors,
+		defaultSettings,
+		filterEvents,
 		periodFor,
 		presets,
 		toDay,
@@ -21,7 +23,8 @@
 		type Period
 	} from '#lib/entities/trends/model.js';
 
-	let catalog = $state.raw<Catalog>({ engines: [], parameters: [] });
+	let catalog = $state.raw<Catalog>({ engines: [], parameters: [], ata_codes: [] });
+	const ataCodes = $derived(new Map(catalog.ata_codes.map((entry) => [entry.code, entry])));
 	const cache = new TrendCache();
 	let view = $state.raw<{
 		data: Trends;
@@ -35,7 +38,7 @@
 	let model = $state('');
 	let engines = $state<string[]>([]);
 	let parameters = $state<string[]>([]);
-	let settings = $state({ window: 15, removed: false, maintenance: false });
+	let settings = $state({ ...defaultSettings });
 	let dark = $state(false);
 	let editing = $state(true);
 	let error = $state('');
@@ -146,7 +149,9 @@
 			window: settings.window, events: settings.maintenance, onwing: true
 		};
 		const display = () => {
-			view = { data: cache.read(selection), selection, period: [selection.start, selection.end], model, tails };
+			const data = cache.read(selection);
+			data.events = filterEvents(data.events, ataCodes, settings.groups);
+			view = { data, selection, period: [selection.start, selection.end], model, tails };
 		};
 		if (!cache.missing(selection).length) {
 			display();
@@ -276,7 +281,7 @@
 					onchange={(ids: string[]) => (parameters = ids)}
 				/>
 			</div>
-			<Settings bind:settings />
+			<Settings bind:settings codes={catalog.ata_codes} />
 		</header>
 	{/if}
 	{#if view}

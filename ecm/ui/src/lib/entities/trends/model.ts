@@ -1,3 +1,5 @@
+import { ataGroup, type AtaCode } from './ata';
+
 export type Engine = {
 	family: string;
 	model: string;
@@ -9,9 +11,17 @@ export type Engine = {
 	removed: boolean;
 };
 
+export const defaultSettings = {
+	window: 15,
+	maintenance: false,
+	removed: false,
+	groups: null as string[] | null
+};
+
 export type Catalog = {
 	engines: Engine[];
 	parameters: { family: string; id: string; description: string | null }[];
+	ata_codes: AtaCode[];
 };
 
 export type Series = {
@@ -22,7 +32,7 @@ export type Series = {
 	means: Float64Array;
 };
 export type TrendEvent = { engine: string; time: number; reason: string | null } & (
-	| { kind: 'maintenance'; ata: string | null }
+	| { kind: 'maintenance'; ata: string | null; details?: AtaCode }
 	| { kind: 'removed' | 'installed'; registration: string | null; pos: number | null }
 );
 export type Trends = {
@@ -45,6 +55,21 @@ export function parsePeriod(text: string, [first, last]: Period): Period | undef
 		return Number.isFinite(n) && isoDate(n) === iso ? n : NaN;
 	});
 	if (first <= start && start <= end && end <= last) return [start, end];
+}
+
+export function filterEvents(events: TrendEvent[], codes: ReadonlyMap<string, AtaCode>, groups: string[] | null) {
+	const visible: TrendEvent[] = [];
+	for (const event of events) {
+		if (event.kind !== 'maintenance') {
+			visible.push(event);
+			continue;
+		}
+		const details = codes.get(event.ata?.trim() ?? '');
+		if (!groups || groups.includes(ataGroup(details).name)) {
+			visible.push({ ...event, details });
+		}
+	}
+	return visible;
 }
 
 export function eventLabel(event: TrendEvent) {

@@ -76,6 +76,14 @@ async fn query(app: &App, sql: String) -> Result<String, ApiError> {
 struct Catalog {
     engines: Vec<Engine>,
     parameters: Vec<Parameter>,
+    ata_codes: Vec<AtaCode>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct AtaCode {
+    code: String,
+    description: String,
+    group_name: String,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -295,11 +303,19 @@ mod tests {
                 ('A320', 'TAKEOFF', 'other'), ('A320', 'TAKEOFF', 'pip_hidden')
             ) p(aircraft_type, flight_phase, column_name);
             CREATE TABLE parameter_descriptions AS SELECT 'BRAT' AS code, 'BLEED RATIO' AS description;
+            CREATE TABLE ata_codes AS FROM (VALUES
+                ('S7', '330', 'Water wash', 'Промывки'),
+                ('X', '330', 'Other', 'Other')
+            ) a(operator, ata_code, description, group_name);
         ").unwrap();
         let json: String = db
             .query_row(include_str!("catalog.sql"), [], |row| row.get(0))
             .unwrap();
         let catalog: Catalog = serde_json::from_str(&json).unwrap();
+        assert_eq!(catalog.ata_codes.len(), 1);
+        assert_eq!(catalog.ata_codes[0].code, "330");
+        assert_eq!(catalog.ata_codes[0].description, "Water wash");
+        assert_eq!(catalog.ata_codes[0].group_name, "Промывки");
         let params = &catalog.parameters;
         assert_eq!(params.len(), 3);
         assert_eq!(params[0].description.as_deref(), Some("BLEED RATIO"));
@@ -336,7 +352,8 @@ mod tests {
             r#"{
             "engines":[{"id":"42","family":"A320","model":"A320-200","aircraft_id":"123",
                 "pos":1,"first_day":"2026-03-01","last_day":"2026-03-03","removed":false}],
-            "parameters":[{"id":"EGTHDM@CRUISE","family":"A320"}]
+            "parameters":[{"id":"EGTHDM@CRUISE","family":"A320"}],
+            "ata_codes":[]
         }"#,
         )
         .unwrap();
