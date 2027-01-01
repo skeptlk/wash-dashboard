@@ -284,6 +284,9 @@
 		position: relative;
 		height: clamp(310px, 50vh, 520px);
 	}
+	:global(.dark) .chart :global(.u-select) {
+		background-color: rgb(255 255 255 / 16%);
+	}
 	.markers {
 		position: absolute;
 		inset: 18px 44px 35px 0;

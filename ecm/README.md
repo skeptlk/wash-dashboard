@@ -81,7 +81,7 @@ after updating the dictionary.
   smoothing `window` (1 to 1000), `events` (include maintenance) and `onwing`
   (include removals and installations). With either flag set, an empty
   parameter list requests only the corresponding events.
-- Removal and installation markers are enabled by default in trend settings.
+- The UI always shows engine removal and installation markers.
   These dates come from non-deleted onwing records. The markers use the
   registration and engine position at the event, independent of flight dates.
 - The UI starts at three months. The page caches loaded intervals by family,

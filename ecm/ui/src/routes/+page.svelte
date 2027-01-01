@@ -35,7 +35,7 @@
 	let model = $state('');
 	let engines = $state<string[]>([]);
 	let parameters = $state<string[]>([]);
-	let settings = $state({ window: 15, removed: false, maintenance: false, onwing: true });
+	let settings = $state({ window: 15, removed: false, maintenance: false });
 	let dark = $state(false);
 	let editing = $state(true);
 	let error = $state('');
@@ -143,7 +143,7 @@
 		}
 		const selection: Selection = {
 			family, engines, parameters, start: period[0], end: period[1],
-			window: settings.window, events: settings.maintenance, onwing: settings.onwing
+			window: settings.window, events: settings.maintenance, onwing: true
 		};
 		const display = () => {
 			view = { data: cache.read(selection), selection, period: [selection.start, selection.end], model, tails };

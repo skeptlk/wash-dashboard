@@ -5,7 +5,7 @@
 	import { Input } from '#lib/shared/ui/input/index.js';
 	import { Label } from '#lib/shared/ui/label/index.js';
 
-	const defaults = { window: 15, maintenance: false, onwing: true, removed: false };
+	const defaults = { window: 15, maintenance: false, removed: false };
 	let { settings = $bindable() }: { settings: typeof defaults } = $props();
 	let draft = $state({ ...defaults });
 	let open = $state(false);
@@ -46,10 +46,6 @@
 			<div class="flex items-center gap-2">
 				<Checkbox id="maintenance" bind:checked={draft.maintenance} />
 				<Label for="maintenance">Показывать метки ТО</Label>
-			</div>
-			<div class="flex items-center gap-2">
-				<Checkbox id="onwing" bind:checked={draft.onwing} />
-				<Label for="onwing">Показывать снятия и установки двигателей</Label>
 			</div>
 			<Dialog.Footer>
 				<Button variant="outline" onclick={() => (draft = { ...defaults })}>Сбросить</Button>
