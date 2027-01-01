@@ -76,12 +76,25 @@ after updating the dictionary.
 - `GET /api/catalog` refreshes the available engines and parameters. Aircraft
   model and registration refer to the latest report for each engine. Registrations
   come from the shared [registry](../webapp/webapp/data/aircraft_registry.json).
-- `POST /api/trends` accepts a family, up to 6 engine IDs and up to 8
-  `NAME@PHASE` parameters. It returns their full report history and maintenance
-  events. The UI shows the last three months by default. Dates are inclusive in UTC.
+- `POST /api/trends` accepts `family`, up to 6 `engines`, up to 8 `parameters`
+  (`NAME@PHASE`), inclusive `start` and `end` (UTC days since 1970-01-01),
+  smoothing `window` (1 to 1000), `events` (include maintenance) and `onwing`
+  (include removals and installations). With either flag set, an empty
+  parameter list requests only the corresponding events.
+- Removal and installation markers are enabled by default in trend settings.
+  These dates come from non-deleted onwing records. The markers use the
+  registration and engine position at the event, independent of flight dates.
+- The UI starts at three months. The page caches loaded intervals by family,
+  engine and parameter, including empty results. Each event type has its own coverage.
+  Changing filters requests only missing intervals. Reload the page to refresh.
+  The overview spans the engine history and draws the loaded interval around
+  the current selection. Select a chart interval to zoom, drag the overview
+  or choose All to reset.
 - The line is a trailing mean of the last N non-null observations including the
-  current flight. Changing the date range preserves earlier history for smoothing.
-  Select a chart interval to zoom, drag the overview or choose All to reset.
+  current flight. The server returns the first N-1 means in `prefix` so the
+  left edge includes earlier history without sending earlier reports. The client
+  computes the remaining means. When N changes, `prefix_only: true` refreshes
+  just those means. uPlot uses independent Float64Array views of each series.
 - To include removed engines in the picker, enable the option in trend settings.
   An engine is considered removed when its most recent recorded removal is at or
   after its latest installation and no report day follows that removal.

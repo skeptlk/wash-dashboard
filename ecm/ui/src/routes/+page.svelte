@@ -1,9 +1,8 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { Calendar as CalendarIcon, ChartColumn, Moon, Pencil, Sun } from '@lucide/svelte';
+	import { ChartColumn, Moon, Pencil, Sun } from '@lucide/svelte';
 	import { Button } from '#lib/shared/ui/button/index.js';
 	import { Label } from '#lib/shared/ui/label/index.js';
-	import * as Popover from '#lib/shared/ui/popover/index.js';
 	import * as Select from '#lib/shared/ui/select/index.js';
 	import * as ToggleGroup from '#lib/shared/ui/toggle-group/index.js';
 	import Calendar from '#lib/features/filters/Calendar.svelte';
@@ -11,9 +10,9 @@
 	import Settings from '#lib/features/filters/Settings.svelte';
 	import Chart from '#lib/widgets/trends/Chart.svelte';
 	import Overview from '#lib/widgets/trends/Overview.svelte';
+	import { TrendCache, type Selection } from '#lib/entities/trends/cache.js';
 	import {
 		colors,
-		isoDate,
 		periodFor,
 		presets,
 		toDay,
@@ -23,14 +22,22 @@
 	} from '#lib/entities/trends/model.js';
 
 	let catalog = $state.raw<Catalog>({ engines: [], parameters: [] });
-	let data = $state.raw<Trends>();
+	const cache = new TrendCache();
+	let view = $state.raw<{
+		data: Trends;
+		selection: Selection;
+		period: Period;
+		model: string;
+		tails: string[];
+	}>();
+	let loading = $state(false);
+	let retry = $state(0);
 	let model = $state('');
 	let engines = $state<string[]>([]);
 	let parameters = $state<string[]>([]);
-	let settings = $state({ window: 15, removed: false, maintenance: false });
+	let settings = $state({ window: 15, removed: false, maintenance: false, onwing: true });
 	let dark = $state(false);
 	let editing = $state(true);
-	let calendar = $state(false);
 	let error = $state('');
 	let period = $state<Period>([0, 0]);
 
@@ -70,14 +77,14 @@
 	const active = $derived(
 		[...presets].reverse().find((key) => periodFor(key, bounds).every((n, i) => n === period[i]))
 	);
-	const overview = $derived(
-		data?.series.find((s) => s.parameter === parameters[0] && s.engine === engines[0]) ?? data?.series[0]
-	);
-	const format = (n: number) => isoDate(n).split('-').reverse().join('.');
+	const overview = $derived(view?.data.series.find((r) => r.times.length) ?? view?.data.series[0]);
 
-	function chooseEngines(ids: string[]) {
+	function chooseEngines(ids: string[], reset = false) {
+		const keep = !reset && engines.length && ids.length;
 		engines = ids;
-		period = periodFor('3m', bounds);
+		const start = Math.max(bounds[0], period[0]);
+		const end = Math.min(bounds[1], period[1]);
+		period = keep && start <= end ? [start, end] : periodFor('3m', bounds);
 	}
 	function chooseModel(next: string) {
 		model = next;
@@ -92,7 +99,8 @@
 						.slice(0, 2)
 						.map((e) => e.id)
 						.sort()
-				: [latest.id]
+				: [latest.id],
+			true
 		);
 		parameters = [
 			choices.some((p) => p.id === 'EGTHDM@CRUISE') ? 'EGTHDM@CRUISE' : 'EGTHDM@TAKEOFF',
@@ -125,27 +133,42 @@
 		else if (selected.length !== engines.length) chooseEngines(selected.map((e) => e.id));
 	});
 	$effect(() => {
-		if (!model) return;
-		data = undefined;
+		if (!family) return;
+		void retry;
 		error = '';
-		if (!engines.length || !parameters.length) return;
-		const controller = new AbortController();
-		const body = JSON.stringify({ family, engines, parameters });
-		void fetch('/api/trends', {
-			method: 'POST',
-			headers: { 'content-type': 'application/json' },
-			body,
-			signal: controller.signal
-		})
-			.then(async (response) => {
-				if (!response.ok) throw new Error();
-				const result = (await response.json()) as Trends;
-				if (!controller.signal.aborted) data = result;
-			})
-			.catch(() => {
-				if (!controller.signal.aborted) error = 'Не удалось загрузить данные из Quack';
-			});
-		return () => controller.abort();
+		loading = false;
+		if (!engines.length || !parameters.length) {
+			view = undefined;
+			return;
+		}
+		const selection: Selection = {
+			family, engines, parameters, start: period[0], end: period[1],
+			window: settings.window, events: settings.maintenance, onwing: settings.onwing
+		};
+		const display = () => {
+			view = { data: cache.read(selection), selection, period: [selection.start, selection.end], model, tails };
+		};
+		if (!cache.missing(selection).length) {
+			display();
+			return;
+		}
+		loading = true;
+		let current = true;
+		async function load() {
+			try {
+				await cache.load(selection, () => current);
+				if (current) display();
+			} catch {
+				if (current) error = 'Не удалось загрузить данные из Quack';
+			} finally {
+				if (current) loading = false;
+			}
+		}
+		const timer = setTimeout(() => void load(), 100);
+		return () => {
+			current = false;
+			clearTimeout(timer);
+		};
 	});
 </script>
 
@@ -223,26 +246,7 @@
 			/>
 			<div class="col-span-2 grid gap-2 sm:col-span-1">
 				<Label for="period">Период</Label>
-				<Popover.Root bind:open={calendar}>
-					<Popover.Trigger id="period" disabled={!selected.length}>
-						{#snippet child({ props })}
-							<Button {...props} variant="outline" class="justify-start">
-								<CalendarIcon />
-								{selected.length ? format(period[0]) + ' – ' + format(period[1]) : 'Выберите двигатель'}
-							</Button>
-						{/snippet}
-					</Popover.Trigger>
-					<Popover.Content align="start" collisionPadding={10} class="w-auto p-0" aria-label="Период">
-						<Calendar
-							{period}
-							{bounds}
-							select={(value: Period) => {
-								period = value;
-								calendar = false;
-							}}
-						/>
-					</Popover.Content>
-				</Popover.Root>
+				<Calendar bind:period {bounds} disabled={!selected.length} />
 			</div>
 			<ToggleGroup.Root
 				type="single"
@@ -275,35 +279,34 @@
 			<Settings bind:settings />
 		</header>
 	{/if}
-	{#if selected.length}
+	{#if view}
 		<h1 class="mt-3 font-semibold">
-			{tails.join(', ')} — {#each engines as id, i (id)}{#if i},&nbsp;{/if}<span
+			{view.tails.join(', ')} — {#each view.selection.engines as id, i (id)}{#if i},&nbsp;{/if}<span
 					class="inline-block border-b-2"
 					style:border-color={colors(dark)[i]}
 				>
 					{id}
-				</span>{/each} — {model}
+				</span>{/each} — {view.model}
 		</h1>
 	{/if}
 	{#if error}
-		<div class="flex items-center justify-center gap-3 py-20 text-sm text-muted-foreground" role="alert">
-			{error}<Button variant="outline" onclick={() => location.reload()}>Повторить</Button>
+		<div class="flex items-center justify-center gap-3 py-3 text-sm text-muted-foreground" role="alert">
+			{error}<Button variant="outline" onclick={() => model ? retry++ : location.reload()}>Повторить</Button>
 		</div>
 	{:else if model && (!engines.length || !parameters.length)}
 		<p class="flex items-center justify-center gap-3 py-20 text-sm text-muted-foreground">
 			Выберите двигатель и параметр для построения графика
 		</p>
-	{:else if data}
-		{#each parameters as parameter (parameter)}
+	{/if}
+	{#if view}
+		{#each view.selection.parameters as parameter (parameter)}
 			<Chart
-				{data}
-				{engines}
+				data={view.data}
+				engines={view.selection.engines}
 				{parameter}
-				description={choices.find((item) => item.id === parameter)?.description}
+				description={catalog.parameters.find((p) => p.family === view?.selection.family && p.id === parameter)?.description}
 				{bounds}
-				bind:period
-				windowSize={settings.window}
-				maintenance={settings.maintenance}
+				bind:period={() => view!.period, (value: Period) => (period = value)}
 				{dark}
 			/>
 		{/each}
@@ -312,17 +315,17 @@
 				class="fixed inset-x-0 bottom-0 z-10 border-t bg-background px-3 py-2 md:left-16 md:px-5 lg:pl-8 lg:pr-12"
 			>
 				<Overview
-					color={colors(dark)[engines.indexOf(overview.engine)]}
+					color={colors(dark)[view.selection.engines.indexOf(overview.engine)]}
 					row={overview}
 					{bounds}
 					bind:period
-					windowSize={settings.window}
 				/>
 			</div>
 		{/if}
-	{:else}
-		<div class="flex items-center justify-center gap-3 py-20 text-sm text-muted-foreground" role="status">
-			Загрузка...
+	{/if}
+	{#if !error && (loading || !model)}
+		<div class="pointer-events-none fixed inset-x-0 top-1/3 z-20 flex justify-center" role="status">
+			<span class="rounded-lg border bg-popover px-3 py-2 text-sm text-popover-foreground shadow-sm">Загрузка...</span>
 		</div>
 	{/if}
 </main>

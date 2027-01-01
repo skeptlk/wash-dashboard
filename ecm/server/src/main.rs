@@ -15,6 +15,7 @@ struct App {
     catalog: Mutex<Option<Catalog>>,
 }
 type ApiError = (StatusCode, &'static str);
+const REGISTRATIONS: &str = include_str!("../../../webapp/webapp/data/aircraft_registry.json");
 const UNAVAILABLE: ApiError = (StatusCode::SERVICE_UNAVAILABLE, "Quack недоступен");
 const INVALID: ApiError = (StatusCode::BAD_REQUEST, "Проверьте двигатели и параметры");
 
@@ -102,11 +103,25 @@ struct Selection {
     family: String,
     engines: Vec<String>,
     parameters: Vec<String>,
+    start: i32,
+    end: i32,
+    window: u16,
+    events: bool,
+    #[serde(default)]
+    onwing: bool,
+    #[serde(default)]
+    prefix_only: bool,
 }
 
 fn trends_sql(s: &Selection, catalog: &Catalog) -> Result<String, ApiError> {
     if !(1..=6).contains(&s.engines.len())
-        || !(1..=8).contains(&s.parameters.len())
+        || s.parameters.len() > 8
+        || (s.parameters.is_empty() && !s.events && !s.onwing)
+        || s.start > s.end
+        // Keep UTC midnights within DuckDB TIMESTAMP_NS.
+        || s.start < -106751
+        || s.end >= 106751
+        || !(1..=1000).contains(&s.window)
         || !s.engines.iter().all(|id| {
             catalog
                 .engines
@@ -122,6 +137,15 @@ fn trends_sql(s: &Selection, catalog: &Catalog) -> Result<String, ApiError> {
         .map(|id| literal(id))
         .collect::<Vec<_>>()
         .join(",");
+    let start = i64::from(s.start) * 86400;
+    let end = (i64::from(s.end) + 1) * 86400;
+    let previous = s.window - 1;
+    let raw = if s.prefix_only {
+        ""
+    } else {
+        "list(epoch(flight_datetime) ORDER BY flight_datetime, _report_rowid) AS times,
+         list(reading ORDER BY flight_datetime, _report_rowid) AS readings,"
+    };
     let mut series = Vec::new();
     for id in &s.parameters {
         if !catalog
@@ -133,39 +157,72 @@ fn trends_sql(s: &Selection, catalog: &Catalog) -> Result<String, ApiError> {
         }
         let (name, phase) = id.split_once('@').ok_or(INVALID)?;
         let col = format!("\"{}\"", name.replace('"', "\"\""));
+        // Only the first window - 1 means need history before the requested interval.
         series.push(format!(
             "
-            SELECT engine_id AS engine, {} AS parameter,
-                   list(epoch(flight_datetime) ORDER BY flight_datetime, _report_rowid) AS times,
-                   list({col} ORDER BY flight_datetime, _report_rowid) AS readings
-            FROM constructor_reports
-            WHERE aircraft_type = {} AND engine_id IN ({ids}) AND flight_phase = {}
-              AND flight_datetime IS NOT NULL AND isfinite({col})
-            GROUP BY engine_id",
+            SELECT engine_id AS engine, {} AS parameter, {raw}
+                   list(mean ORDER BY flight_datetime, _report_rowid)[:{previous}] AS prefix
+            FROM (
+                SELECT engine_id, flight_datetime, _report_rowid, {col} AS reading,
+                       avg({col}) OVER (PARTITION BY engine_id ORDER BY flight_datetime, _report_rowid
+                           ROWS BETWEEN {previous} PRECEDING AND CURRENT ROW) AS mean
+                FROM constructor_reports
+                WHERE aircraft_type = {} AND engine_id IN ({ids}) AND flight_phase = {}
+                  AND flight_datetime < make_timestamp({end}::BIGINT * 1000000) AND isfinite({col})
+                QUALIFY flight_datetime >= make_timestamp({start}::BIGINT * 1000000)
+            ) GROUP BY engine_id",
             literal(id),
             literal(&s.family),
             literal(phase)
         ));
     }
+    let series = if series.is_empty() {
+        "[]".into()
+    } else {
+        format!(
+            "coalesce((SELECT list(s) FROM ({}) s), [])",
+            series.join(" UNION ALL ")
+        )
+    };
+    let mut events = Vec::new();
+    if s.events {
+        events.push(format!(
+            "SELECT engine_id AS engine, epoch(maint_datetime) AS time,
+                    'maintenance' AS kind, ata_code AS ata, reason
+             FROM maintenance WHERE engine_id IN ({ids})
+               AND maint_datetime >= to_timestamp({start}) AND maint_datetime < to_timestamp({end})"
+        ));
+    }
+    if s.onwing {
+        events.push(format!(
+            "SELECT DISTINCT engine_id AS engine, epoch(t) AS time, kind, engine_position AS pos,
+                    coalesce(json_extract_string({}, '/' || aircraft_id), aircraft_id) AS registration,
+                    CASE WHEN kind = 'removed' THEN reason_for_removal END AS reason
+             FROM onwing, LATERAL (VALUES ('removed', removal_datetime), ('installed', install_datetime)) v(kind, t)
+             WHERE engine_id IN ({ids}) AND deletion_flag IS DISTINCT FROM 'YES'
+               AND t >= make_timestamp({start}::BIGINT * 1000000)
+               AND t < make_timestamp({end}::BIGINT * 1000000)",
+            literal(REGISTRATIONS)
+        ));
+    }
+    let events = if events.is_empty() {
+        "[]".into()
+    } else {
+        format!(
+            "coalesce((SELECT list(e ORDER BY time, kind, engine) FROM ({}) e), [])",
+            events.join(" UNION ALL BY NAME ")
+        )
+    };
     Ok(format!(
-        "WITH series AS ({}), events AS (
-        SELECT engine_id AS engine, epoch(maint_datetime) AS time, ata_code AS ata, reason
-        FROM maintenance WHERE engine_id IN ({ids}) AND maint_datetime IS NOT NULL
-    ) SELECT to_json({{
-        series: coalesce((SELECT list(s) FROM series s), []),
-        events: coalesce((SELECT list(e ORDER BY time) FROM events e), [])
-    }})::VARCHAR",
-        series.join(" UNION ALL ")
+        "SELECT to_json({{series: {series}, events: {events}}})::VARCHAR"
     ))
 }
 
 async fn load_catalog(app: &App) -> Result<Catalog, ApiError> {
     let json = query(app, include_str!("catalog.sql").into()).await?;
     let mut catalog: Catalog = serde_json::from_str(&json).map_err(|_| UNAVAILABLE)?;
-    let registrations: std::collections::HashMap<String, String> = serde_json::from_str(
-        include_str!("../../../webapp/webapp/data/aircraft_registry.json"),
-    )
-    .unwrap();
+    let registrations: std::collections::HashMap<String, String> =
+        serde_json::from_str(REGISTRATIONS).unwrap();
     for engine in &mut catalog.engines {
         if let Some(reg) = registrations.get(&engine.aircraft_id) {
             engine.aircraft_id.clone_from(reg);
@@ -261,7 +318,19 @@ mod tests {
                 (3, 'A320', '42', 'CRUISE', TIMESTAMP '2026-03-01', 1.0),
                 (4, 'A320', '42', 'CRUISE', TIMESTAMP '2026-03-03', NULL)
             ) r(_report_rowid, aircraft_type, engine_id, flight_phase, flight_datetime, egthdm);
-            CREATE TABLE maintenance(engine_id VARCHAR, maint_datetime TIMESTAMP, ata_code VARCHAR, reason VARCHAR);
+            CREATE TABLE maintenance(engine_id VARCHAR, maint_datetime TIMESTAMPTZ, ata_code VARCHAR, reason VARCHAR);
+            CREATE TABLE onwing AS FROM (VALUES
+                ('42','03494',1,TIMESTAMP '2026-02-01',TIMESTAMP '2026-03-02 01:00','NO','Shop visit'),
+                ('42','03446',2,TIMESTAMP '2026-03-02 05:00',NULL,'NO',NULL),
+                ('42','03446',2,TIMESTAMP '2026-03-02 05:00',NULL,'NO',NULL),
+                ('42','03446',2,TIMESTAMP '2026-03-02 04:00',NULL,'YES',NULL),
+                ('43','03446',2,TIMESTAMP '2026-03-02 03:00',NULL,'NO',NULL)
+            ) o(engine_id, aircraft_id, engine_position, install_datetime, removal_datetime,
+                deletion_flag, reason_for_removal);
+            INSERT INTO maintenance VALUES
+                ('42','2026-03-01 23:59:59+00','1',NULL),
+                ('42','2026-03-02 00:00:00+00','2',NULL),
+                ('42','2026-03-03 00:00:00+00','3',NULL);
         ").unwrap();
         let catalog: Catalog = serde_json::from_str(
             r#"{
@@ -275,16 +344,58 @@ mod tests {
             family: "A320".into(),
             engines: vec!["42".into()],
             parameters: vec!["EGTHDM@CRUISE".into()],
+            start: 20513, // 2026-03-01 UTC
+            end: 20515,
+            window: 2,
+            events: false,
+            onwing: false,
+            prefix_only: false,
         };
-        let sql = trends_sql(&s, &catalog).unwrap();
-        let body: String = db.query_row(&sql, [], |row| row.get(0)).unwrap();
-        let result: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let run = |selection: &Selection| {
+            let sql = trends_sql(selection, &catalog).unwrap();
+            let body: String = db.query_row(&sql, [], |row| row.get(0)).unwrap();
+            serde_json::from_str::<serde_json::Value>(&body).unwrap()
+        };
+        let result = run(&s);
         assert_eq!(
             result["series"][0]["readings"],
             serde_json::json!([1.0, 3.0])
         );
         assert_eq!(result["events"], serde_json::json!([]));
-        s.parameters[0] = "OTHER@CRUISE".into();
+        s.start = 20514;
+        s.end = s.start;
+        s.events = true;
+        let result = run(&s);
+        assert_eq!(result["series"][0]["readings"], serde_json::json!([3.0]));
+        assert_eq!(result["series"][0]["prefix"], serde_json::json!([2.0]));
+        assert_eq!(result["events"].as_array().unwrap().len(), 1);
+        assert_eq!(result["events"][0]["ata"], "2");
+
+        s.prefix_only = true;
+        let prefix = run(&s);
+        assert!(prefix["series"][0].get("times").is_none());
+        assert!(prefix["series"][0].get("readings").is_none());
+        assert_eq!(prefix["series"][0]["prefix"], serde_json::json!([2.0]));
+        s.parameters.clear();
+        assert_eq!(run(&s)["series"], serde_json::json!([]));
+        s.onwing = true;
+        let combined = run(&s);
+        assert_eq!(combined["events"].as_array().unwrap().len(), 3);
+        assert_eq!(combined["events"][0]["kind"], "maintenance");
+        s.events = false;
+        let moves = run(&s);
+        let moves = moves["events"].as_array().unwrap();
+        assert_eq!(moves.len(), 2);
+        assert_eq!(moves[0]["kind"], "removed");
+        assert_eq!(moves[0]["registration"], "RA-73420");
+        assert_eq!(moves[0]["reason"], "Shop visit");
+        assert_eq!(moves[1]["kind"], "installed");
+        assert_eq!(moves[1]["registration"], "RA-73418");
+        assert_eq!(moves[1]["pos"], 2);
+        s.parameters.push("OTHER@CRUISE".into());
+        assert_eq!(trends_sql(&s, &catalog), Err(INVALID));
+        s.parameters.clear();
+        s.end -= 1;
         assert_eq!(trends_sql(&s, &catalog), Err(INVALID));
     }
 }

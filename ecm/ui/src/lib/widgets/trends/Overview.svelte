@@ -1,20 +1,18 @@
 <script lang="ts">
 	import uPlot from 'uplot';
 	import { Slider } from '#lib/shared/ui/slider/index.js';
-	import { day, isoDate, smooth, type Period, type Series } from '#lib/entities/trends/model.js';
+	import { day, isoDate, type Period, type Series } from '#lib/entities/trends/model.js';
 
 	let {
 		color,
 		bounds,
 		period = $bindable(),
-		row,
-		windowSize
+		row
 	}: {
 		color: string;
 		bounds: Period;
 		period: Period;
 		row: Series;
-		windowSize: number;
 	} = $props();
 	let canvas: HTMLDivElement;
 	let width = $state(0);
@@ -33,7 +31,7 @@
 				scales: { x: { time: false, range: [start * day, (end + 1) * day] } },
 				series: [{}, { stroke: color, width: 0.9, points: { show: false } }]
 			},
-			[row.times, smooth(row.readings, windowSize)],
+			[row.times, row.means],
 			canvas
 		);
 		return () => chart.destroy();

@@ -1,7 +1,10 @@
 <script lang="ts">
 	import uPlot from 'uplot';
 	import 'uplot/dist/uPlot.min.css';
-	import { colors, day, smooth, zoomPeriod, type Period, type Trends } from '#lib/entities/trends/model.js';
+	import EventMarkers from './EventMarkers.svelte';
+	import {
+		colors, day, markerGroups, zoomPeriod, type Period, type Trends
+	} from '#lib/entities/trends/model.js';
 
 	let {
 		data,
@@ -10,8 +13,6 @@
 		description,
 		bounds,
 		period = $bindable(),
-		windowSize,
-		maintenance,
 		dark
 	}: {
 		data: Trends;
@@ -20,20 +21,43 @@
 		description?: string | null;
 		bounds: Period;
 		period: Period;
-		windowSize: number;
-		maintenance: boolean;
 		dark: boolean;
 	} = $props();
 	const title = $derived(parameter.replace('@', ' ') + (description ? ' - ' + description : ''));
-	const rows = $derived(
-		engines.map((id) => data.series.find((s) => s.engine === id && s.parameter === parameter))
-	);
-	const aligned = $derived.by(() => {
-		const tables = rows.map((r): uPlot.AlignedData =>
-			r ? [r.times, r.readings, smooth(r.readings, windowSize)] : [[], [], []]
-		);
-		return uPlot.join(tables);
-	});
+	function lowerBound(values: Float64Array, value: number) {
+		let lo = 0;
+		let hi = values.length;
+		while (lo < hi) {
+			const mid = (lo + hi) >>> 1;
+			if (values[mid] < value) lo = mid + 1;
+			else hi = mid;
+		}
+		return lo;
+	}
+
+	const min = $derived(period[0] * day);
+	const max = $derived((period[1] + 1) * day);
+	const rows = $derived(data.series.filter((r) => r.parameter === parameter).map((r) => {
+		const a = lowerBound(r.times, min);
+		const b = lowerBound(r.times, max);
+		return {
+			engine: r.engine,
+			times: r.times.subarray(a, b),
+			readings: r.readings.subarray(a, b),
+			means: r.means.subarray(a, b)
+		};
+	}));
+	// Keep the same canvas when engines change. Unused series share empty buffers.
+	const blank = new Float64Array();
+	function facets(visible: typeof rows) {
+		const pairs = palette.flatMap((_, i) => {
+			const row = visible[i];
+			const times = row?.times ?? blank;
+			return [[times, row?.readings ?? blank], [times, row?.means ?? blank]];
+		});
+		// uPlot types cover aligned data only. Mode 2 takes [x, y] pairs.
+		return [null, ...pairs] as unknown as uPlot.AlignedData;
+	}
 	const dates = new Intl.DateTimeFormat('ru', { day: 'numeric', month: 'short', timeZone: 'UTC' });
 	const timestamp = new Intl.DateTimeFormat('ru', {
 		dateStyle: 'short',
@@ -45,34 +69,74 @@
 	let height = $state(0);
 	let plot = $state.raw<uPlot>();
 	let hover = $state('');
-	const min = $derived(period[0] * day);
-	const max = $derived((period[1] + 1) * day);
-	const empty = $derived(!rows.some((r) => r?.times.some((t) => t >= min && t < max)));
-	function describe(e: Trends['events'][number]) {
-		return [timestamp.format(e.time * 1000), e.engine, e.ata, e.reason].filter(Boolean).join(' — ');
+	const palette = $derived(colors(dark));
+	let point = $state.raw<{ x: number; y: number; value: number; raw: boolean; color: string }>();
+
+	function cursorMoved(u: uPlot) {
+		const { event, left, top } = u.cursor;
+		point = undefined;
+		hover = '';
+		if (left == null || top == null || left < 0) return;
+		const time = u.posToVal(left, 'x');
+		const radius = 8;
+		let best = radius ** 2;
+		let nearest = Infinity;
+		const parts: string[] = [];
+		for (const [k, row] of rows.entries()) {
+			const { times, means, readings } = row;
+			if (!times.length) continue;
+			const i = lowerBound(times, time);
+			const previous = i > 0 && (i === times.length || time - times[i - 1] < times[i] - time);
+			const idx = previous ? i - 1 : i;
+			const t = times[idx];
+			if (Math.abs(t - time) < Math.abs(nearest - time)) {
+				nearest = t;
+				parts.length = 0;
+			}
+			if (t === nearest) parts.push(row.engine + ' — ' + means[idx].toFixed(2));
+
+			// Synced charts receive cursor coordinates without a local mouse event.
+			if (!event || event.buttons) continue;
+			const last = u.posToVal(left + radius, 'x');
+			for (let j = lowerBound(times, u.posToVal(left - radius, 'x')); times[j] <= last; j++) {
+				const x = u.valToPos(times[j], 'x');
+				for (const values of [readings, means]) {
+					const value = values[j];
+					const y = u.valToPos(value, 'y');
+					const distance = (x - left) ** 2 + (y - top) ** 2;
+					if (distance <= best) {
+						best = distance;
+						point = { x, y, value, raw: values === readings, color: palette[k] };
+					}
+				}
+			}
+		}
+		if (parts.length) hover = [timestamp.format(nearest * 1000), ...parts].join('   ');
 	}
-	const markers = $derived(maintenance ? data.events.filter((e) => e.time >= min && e.time < max) : []);
+
+	const empty = $derived(!rows.some((r) => r.times.length));
+	let plotWidth = $state(0);
+	const markers = $derived(markerGroups(data.events, min, max, plotWidth, engines.length > 1));
+	const ataRows = $derived(Math.min(4, Math.max(0, ...markers.maintenance.map((g) => g.labels.length))));
 
 	$effect(() => {
-		const palette = colors(dark);
 		const stroke = dark ? '#aaa' : '#737373';
 		const grid = dark ? '#272727' : '#e5e5e5';
 		const font = '12px ' + getComputedStyle(container).fontFamily;
 		const series: uPlot.Series[] = [{}];
-		engines.forEach((id, i) => {
-			const color = palette[i];
+		for (const color of palette) {
 			series.push(
 				{
-					label: id,
-					stroke: color,
-					paths: () => null,
-					points: { show: true, size: 3.5, width: 0, fill: color + '50' }
+					fill: color + '50',
+					paths: uPlot.paths.points!(),
+					points: { show: false, size: 5, width: 0 }
 				},
-				{ label: id, stroke: color, width: 1.55, points: { show: false }, spanGaps: true }
+				{ stroke: color, width: 1.55, points: { show: false }, spanGaps: true }
 			);
-		});
+		}
 		const chart = new uPlot(
 			{
+				mode: 2,
 				width: container.clientWidth,
 				height: container.clientHeight,
 				padding: [18, 0, 0, 0],
@@ -112,6 +176,7 @@
 					}
 				],
 				cursor: {
+					dataIdx: () => null,
 					drag: { x: true, y: false, setScale: false },
 					bind: {
 						dblclick: () => () => {
@@ -133,24 +198,10 @@
 							u.setSelect({ left: 0, top: 0, width: 0, height: 0 }, false);
 						}
 					],
-					setCursor: [
-						(u) => {
-							const i = u.cursor.idx;
-							if (i == null || (u.cursor.left ?? -1) < 0) {
-								hover = '';
-								return;
-							}
-							const parts = engines.flatMap((id, k) => {
-								const v = u.data[2 * k + 1][i],
-									avg = u.data[2 * k + 2][i];
-								return v == null ? [] : [id + ' — ' + v.toFixed(2) + ' / ' + avg?.toFixed(2)];
-							});
-							hover = parts.length ? [timestamp.format(u.data[0][i] * 1000), ...parts].join('   ') : '';
-						}
-					]
+					setCursor: [cursorMoved]
 				}
 			},
-			aligned,
+			facets([]),
 			container
 		);
 		plot = chart;
@@ -162,9 +213,13 @@
 		return () => chart.destroy();
 	});
 	$effect(() => {
+		point = undefined;
 		if (width && height) plot?.setSize({ width, height });
 	});
 	$effect(() => {
+		point = undefined;
+		hover = '';
+		plot?.setData(facets(rows), false);
 		plot?.setScale('x', { min, max: max - 0.001 });
 	});
 </script>
@@ -174,17 +229,34 @@
 		<span>{title}</span>
 		{#if hover}<output>{hover}</output>{/if}
 	</div>
-	<div class="chart" bind:this={container} bind:clientWidth={width} bind:clientHeight={height}>
+	<div
+		class="chart"
+		style:margin-top={Math.max(0, ataRows * 16 + markers.moveRows * markers.rowHeight - 16) + 'px'}
+		bind:this={container}
+		bind:clientWidth={width}
+		bind:clientHeight={height}
+	>
 		{#if empty}<p>Нет данных за этот период</p>{/if}
-		<div class="markers">
-			{#each markers as e, i (i)}
-				<span
-					role="img"
-					aria-label={describe(e)}
-					title={describe(e)}
-					style:left={((e.time - min) / (max - min)) * 100 + '%'}
-				></span>
-			{/each}
+		<div class="markers" bind:clientWidth={plotWidth}>
+			<EventMarkers {markers} {ataRows} {engines} {palette} {timestamp} {min} {max} {plotWidth} />
+			{#if point}
+				<div
+					class="absolute z-10 size-2 -translate-1/2 rounded-full ring-2 ring-background"
+					style:left={point.x + 'px'}
+					style:top={point.y + 'px'}
+					style:background={point.color}
+				></div>
+				<div
+					role="tooltip"
+					class="absolute z-10 flex w-max -translate-x-1/2 items-center gap-1.5 rounded-md bg-popover px-2 py-1 text-xs text-popover-foreground shadow-md ring-1 ring-foreground/10"
+					style:left={'clamp(4.5rem, ' + point.x + 'px, 100% - 4.5rem)'}
+					style:top={point.y + 'px'}
+					style:transform={point.y < 24 ? 'translateY(12px)' : 'translateY(calc(-100% - 12px))'}
+				>
+					<span class="size-2 rounded-full" style:background={point.color}></span>
+					<span>{point.raw ? 'Raw' : 'Smoothed'}: <strong>{point.value.toFixed(2)}</strong></span>
+				</div>
+			{/if}
 		</div>
 	</div>
 </section>
@@ -216,15 +288,7 @@
 		position: absolute;
 		inset: 18px 44px 35px 0;
 		pointer-events: none;
-	}
-	.markers span {
-		position: absolute;
-		top: 0;
-		bottom: 0;
-		width: 4px;
-		pointer-events: auto;
-		border-left: 1px dashed #16a34a;
-		cursor: help;
+		container-type: size;
 	}
 	p {
 		position: absolute;
